@@ -189,7 +189,10 @@ public:
         packetLossRow = makeRow(tr("packet loss"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, packetLossValue);
         droppedFramesRow = makeRow(tr("dropped frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, droppedFramesValue);
         lostFramesRow = makeRow(tr("lost frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, lostFramesValue);
-        fgFpsRow = makeRow(tr("output fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgFpsValue);
+        spatialRow = makeRow(tr("spatial filter"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, spatialValue);
+        sourceRow = makeRow(tr("source / gen fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, sourceValue);
+        timingRow = makeRow(tr("step p95 / max ms"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, timingValue);
+        fgFpsRow = makeRow(tr("scheduled fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgFpsValue);
         fgGeneratedRow = makeRow(tr("generated frames"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgGeneratedValue);
 
         outer->addWidget(panel, 0, Qt::AlignRight | Qt::AlignVCenter);
@@ -295,12 +298,19 @@ public:
         // Frame generation: output fps (real + generated) and how many
         // in-between frames were generated so far. Hidden when it is off.
         const bool fg = owner && owner->frameGenAvailable();
+        spatialRow->setVisible(hasSession);
+        if (owner) spatialValue->setText(owner->spatialFilterName());
+        sourceRow->setVisible(fg);
+        timingRow->setVisible(fg);
         fgFpsRow->setVisible(fg);
         fgGeneratedRow->setVisible(fg);
         if (fg) {
-            fgFpsValue->setText(tr("%1 (+%2)")
-                .arg(owner->frameGenOutputFps(), 0, 'f', 1)
+            fgFpsValue->setText(QString::number(owner->frameGenOutputFps(), 'f', 1));
+            sourceValue->setText(tr("%1 / %2").arg(owner->fgScheduledReal(), 0, 'f', 1)
                 .arg(owner->frameGenMidFps(), 0, 'f', 1));
+            timingValue->setText(owner->fgGapMax() > 0
+                ? tr("%1 / %2").arg(owner->fgGap95(), 0, 'f', 2).arg(owner->fgGapMax(), 0, 'f', 2)
+                : QStringLiteral("--"));
             fgGeneratedValue->setText(QString::number(owner->frameGenGeneratedFrames()));
         }
     }
@@ -315,6 +325,8 @@ private:
     QWidget *packetLossRow = nullptr;
     QWidget *droppedFramesRow = nullptr;
     QWidget *lostFramesRow = nullptr;
+    QWidget *spatialRow = nullptr, *sourceRow = nullptr, *timingRow = nullptr;
+    QLabel *spatialValue = nullptr, *sourceValue = nullptr, *timingValue = nullptr;
     QWidget *fgFpsRow = nullptr;
     QWidget *fgGeneratedRow = nullptr;
     QLabel *bitrateValue = nullptr;
@@ -7011,6 +7023,12 @@ void QmlMainWindow::fgReset()
     fg_slip_slack_us = 0;
     if (frame_interp)
         frame_interp->reset();
+    scheduledCount = 0;
+    lastAdvanceUs = 0;
+    gap95Us.store(0);
+    gapMaxUs.store(0);
+    scheduledReal.store(0);
+    spatialFilter.store(0);
     fg_win_start_us = 0;
     fg_win_mid = fg_win_real = 0;
     fg_output_fps.store(0.0, std::memory_order_release);
@@ -7029,6 +7047,11 @@ void QmlMainWindow::fgUpdateOverlayStats(qint64 now_us)
         return;
     const double secs = elapsed_us / 1e6;
     fg_output_fps.store((fg_win_mid + fg_win_real) / secs, std::memory_order_release);
+    scheduledReal.store(fg_win_real / secs);
+    std::sort(scheduledGaps.begin(), scheduledGaps.begin() + scheduledCount);
+    gap95Us.store(scheduledCount ? scheduledGaps[(95 * scheduledCount - 1) / 100] : 0);
+    gapMaxUs.store(scheduledCount ? scheduledGaps[scheduledCount - 1] : 0);
+    scheduledCount = 0;
     fg_mid_fps.store(fg_win_mid / secs, std::memory_order_release);
     fg_generated_total.fetch_add(fg_win_mid, std::memory_order_acq_rel);
     fg_win_mid = fg_win_real = 0;
@@ -7404,6 +7427,13 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             meas_new_image = true;
         }
         advanced = true;
+    }
+    // One observation per scheduler advance, including catch-up batches.
+    // These are render-thread intervals, not display scanout timestamps.
+    if (advanced) {
+        if (lastAdvanceUs && now_us > lastAdvanceUs && scheduledCount < int(scheduledGaps.size()))
+            scheduledGaps[scheduledCount++] = now_us - lastAdvanceUs;
+        lastAdvanceUs = now_us;
     }
     fgUpdateOverlayStats(now_us);
     // Arm the next wake-up.
@@ -8840,6 +8870,8 @@ void QmlMainWindow::render()
                                                fsr_hook, fsrcnnx_hook_8, fsrcnnx_hook_16);
         }
     }
+    spatialFilter.store(!fsrcnnx_hook ? 0 : fsrcnnx_hook == fsr_hook ? 1 :
+                        fsrcnnx_hook == fsrcnnx_hook_8 ? 2 : 3);
     const struct pl_hook *active_hooks[] = {fsrcnnx_hook};
     if (fsrcnnx_hook) {
         params.hooks = active_hooks;
