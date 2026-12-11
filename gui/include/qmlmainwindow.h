@@ -135,6 +135,17 @@ public:
 
     // Frame generation stats (updated once per second by the render thread).
     bool frameGenAvailable() const { return frame_interp != nullptr; }
+    double fgScheduledReal() const { return scheduledReal.load(); }
+    double fgGap95() const { return gap95Us.load() / 1000.0; }
+    double fgGapMax() const { return gapMaxUs.load() / 1000.0; }
+    QString spatialFilterName() const {
+        switch (spatialFilter.load()) {
+        case 1: return QStringLiteral("FSR");
+        case 2: return QStringLiteral("FSRCNNX 8");
+        case 3: return QStringLiteral("FSRCNNX 16");
+        default: return QStringLiteral("Base");
+        }
+    }
     double frameGenOutputFps() const { return fg_output_fps.load(std::memory_order_acquire); }
     double frameGenMidFps() const { return fg_mid_fps.load(std::memory_order_acquire); }
     quint64 frameGenGeneratedFrames() const { return fg_generated_total.load(std::memory_order_acquire); }
@@ -376,6 +387,12 @@ private:
     // 1 s window for the stats overlay (render thread), published via atomics.
     qint64 fg_win_start_us = 0;
     quint64 fg_win_mid = 0, fg_win_real = 0;
+    std::atomic<int> spatialFilter{0};
+    std::atomic<double> scheduledReal{0.0};
+    std::atomic<qint64> gap95Us{0}, gapMaxUs{0};
+    std::array<qint64, 256> scheduledGaps{};
+    int scheduledCount = 0;
+    qint64 lastAdvanceUs = 0;
     std::atomic<double> fg_output_fps{0.0};
     std::atomic<double> fg_mid_fps{0.0};
     std::atomic<quint64> fg_generated_total{0};
