@@ -375,7 +375,7 @@ float ghost_guard(float err)
 }
 
 // Returns xy = chosen A->B motion, z = its pixel matching error,
-// w = flow inconsistency around x (> 1 = unreliable).
+// w = local unwarped contribution in [0,1].
 vec4 pick_motion(vec2 x, vec2 inv)
 {
     vec2 gp = x / 4.0 - 0.5;
@@ -394,6 +394,15 @@ vec4 pick_motion(vec2 x, vec2 inv)
     // The smooth (bilinear) motion wins unless a single block's motion is
     // clearly better; hard switches between blocks cause staircase edges.
     best_e -= 0.015;
+    // At a foreground/background boundary the averaged vector can belong to
+    // neither surface. Prefer a measured vector when local motion splits.
+    float split = 0.0;
+    if (fg_enhanced > 0.5 || fg_guard > 0.5) {
+        float spread = max(max(length(m00.xy - mb.xy), length(m10.xy - mb.xy)),
+                           max(length(m01.xy - mb.xy), length(m11.xy - mb.xy)));
+        split = smoothstep(1.5, 6.0, spread / (1.0 + 0.035 * length(mb.xy)));
+        best_e += fg_enhanced * split * (0.020 + 0.025 * smoothstep(0.01, 0.07, best_pe));
+    }
     pe = pixel_err(x, m00.xy, inv); e = pe + 0.5 * m00.z; if (e < best_e) { best_e = e; best_pe = pe; best = m00.xy; }
     pe = pixel_err(x, m10.xy, inv); e = pe + 0.5 * m10.z; if (e < best_e) { best_e = e; best_pe = pe; best = m10.xy; }
     pe = pixel_err(x, m01.xy, inv); e = pe + 0.5 * m01.z; if (e < best_e) { best_e = e; best_pe = pe; best = m01.xy; }
@@ -402,15 +411,18 @@ vec4 pick_motion(vec2 x, vec2 inv)
     pe = pixel_err(x, vec2(0.0), inv);
     if (pe < 0.004 && best_pe > 0.04)
         return vec4(0.0, 0.0, pe, 0.0);
-    return vec4(best, best_pe, mb.w);
+    if (fg_enhanced > 0.5 && split > 0.2 && pe < 0.012 && pe + 0.012 < best_pe)
+        return vec4(0.0, 0.0, pe, 0.0);
+    // Keep clean camera pans moving. Fall back only if the photometric match also fails.
+    float risk = max(split, smoothstep(0.65, 1.65, mb.w));
+    float hold = fg_guard * risk * smoothstep(0.035, 0.115, best_pe);
+    return vec4(best, best_pe, hold);
 }
 
-// How much of the unwarped B frame to show instead of the interpolation.
+// How much of the nearer unwarped frame to show instead of the interpolation.
 float fallback_weight(vec4 me)
 {
-    // Disabled: whole-frame fallback fired exactly during fast camera turns and
-    // turned them into 30 fps judder (user test 2026-11-20). Kept for tuning.
-    return 0.0 * texelFetch(frame_stats, ivec2(0), 0).x;
+    return me.w;
 }
 
 )";
@@ -425,7 +437,7 @@ const char *kMidYBody = R"(
     vec2 m = me.xy;
     float a = textureLod(src_a_y, (x - fg_t * m) * inv, 0.0).r;
     float b = textureLod(src_b_y, (x + (1.0 - fg_t) * m) * inv, 0.0).r;
-    float b0 = textureLod(src_b_y, x * inv, 0.0).r;
+    float b0 = fg_t < 0.5 ? textureLod(src_a_y, x * inv, 0.0).r : textureLod(src_b_y, x * inv, 0.0).r;
     float v = mix(mix(a, b, fg_t), fg_t < 0.5 ? a : b, ghost_guard(me.z));
     imageStore(dst_y, p, vec4(mix(v, b0, fallback_weight(me))));
 )";
@@ -442,7 +454,7 @@ const char *kMidUVBody = R"(
     vec2 m = me.xy;
     vec2 a = textureLod(src_a_uv, (x - fg_t * m) * inv, 0.0).rg;
     vec2 b = textureLod(src_b_uv, (x + (1.0 - fg_t) * m) * inv, 0.0).rg;
-    vec2 b0 = textureLod(src_b_uv, x * inv, 0.0).rg;
+    vec2 b0 = fg_t < 0.5 ? textureLod(src_a_uv, x * inv, 0.0).rg : textureLod(src_b_uv, x * inv, 0.0).rg;
     vec2 v = mix(mix(a, b, fg_t), fg_t < 0.5 ? a : b, ghost_guard(me.z));
     imageStore(dst_uv, p, vec4(mix(v, b0, fallback_weight(me)), 0.0, 1.0));
 )";
@@ -502,8 +514,10 @@ bool FrameInterpolator::init(pl_log log_, pl_vulkan vk_)
     for (int i = 0; i < vk->num_extensions; i++)
         has_ext |= std::strcmp(vk->extensions[i], VK_NV_OPTICAL_FLOW_EXTENSION_NAME) == 0;
     const bool force_compute = qEnvironmentVariableIntValue("CHIAKI_FRAMEGEN_COMPUTE") != 0;
-    if (has_ext && !force_compute && initOpticalFlowEngine())
+    if (has_ext && !force_compute && initOpticalFlowEngine()) {
+        engine_ready = true;
         return true;
+    }
 
     // No optical flow engine (AMD, Intel, older NVIDIA) or forced: compute path.
     compute_flow = true;
@@ -958,9 +972,8 @@ bool FrameInterpolator::ensureResources(const struct pl_frame *frame)
     frame_stats = motion_fmt ? pl_tex_create(gpu, PL_TMP(pl_tex_params,
         .w = 1, .h = 1, .format = motion_fmt,
         .sampleable = true, .storable = true, .host_readable = true)) : nullptr;
-    // Quality read-back only on request (benchmark): CHIAKI_FRAMEGEN_QUALITY_STATS=1.
-    // It adds a transfer per sampled frame, which normal play does not need.
-    stats_readable = frame_stats != nullptr && qEnvironmentVariableIntValue("CHIAKI_FRAMEGEN_QUALITY_STATS") != 0;
+    // Allocate once. Read one reduced texel every fourth pair while monitoring.
+    stats_readable = frame_stats != nullptr;
     if (!frame_stats && motion_fmt) // no host-readable storage image: no quality stats
         frame_stats = pl_tex_create(gpu, PL_TMP(pl_tex_params,
             .w = 1, .h = 1, .format = motion_fmt, .sampleable = true, .storable = true));
@@ -1296,7 +1309,8 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
         // Async read-back for the quality stats (polled later, never waited on).
         // Every 4th frame is plenty for 10 s statistics and keeps the
         // transfer off most frames.
-        if (stats_readable && (produced % 4) == 0 && stats_buf[stats_index] && !stats_pending[stats_index]) {
+        static const bool benchmark = qEnvironmentVariableIntValue("CHIAKI_FRAMEGEN_QUALITY_STATS") != 0;
+        if (stats_readable && (diagnostics || benchmark) && (produced % 4) == 0 && stats_buf[stats_index] && !stats_pending[stats_index]) {
             if (pl_tex_download(gpu, PL_TMP(pl_tex_transfer_params,
                     .tex = frame_stats, .buf = stats_buf[stats_index])))
                 stats_pending[stats_index] = true;
@@ -1312,9 +1326,12 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
         pl_shader sh = pl_dispatch_begin(dp);
         pl_tex dst = out_planes[k][plane];
         const float t = float(k + 1) / float(num_mids + 1);
-        struct pl_shader_var var = {};
-        var.var = pl_var_float("fg_t");
-        var.data = &t;
+        const float enhanced = enhance_edges ? 1.f : 0.f;
+        const float guard = protect_edges ? 1.f : 0.f;
+        struct pl_shader_var controls[3] = {};
+        controls[0].var = pl_var_float("fg_t"); controls[0].data = &t;
+        controls[1].var = pl_var_float("fg_enhanced"); controls[1].data = &enhanced;
+        controls[2].var = pl_var_float("fg_guard"); controls[2].data = &guard;
         struct pl_shader_desc descs[7];
         int nd = 0;
         descs[nd++] = sampled("frame_stats", frame_stats, false);
@@ -1334,8 +1351,8 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
         cs.body = plane == 0 ? kMidYBody : kMidUVBody;
         cs.descriptors = descs;
         cs.num_descriptors = nd;
-        cs.variables = &var;
-        cs.num_variables = 1;
+        cs.variables = controls;
+        cs.num_variables = 3;
         cs.compute = true;
         cs.compute_group_size[0] = 16;
         cs.compute_group_size[1] = 16;
@@ -1483,6 +1500,22 @@ FrameInterpolator::StageStat stageStat(std::vector<float> *const *parts, int npa
     return st;
 }
 } // namespace
+
+void FrameInterpolator::configure(Mode mode, bool protect, int mids)
+{
+    const bool nextCompute = !engine_ready || mode == Mode::Compute;
+    if (compute_flow != nextCompute) {
+        // Keep the command pool and OFA entry points, rebuild only flow resources.
+        destroyResources();
+        compute_flow = nextCompute;
+        for (auto &written : of_query_written) written = false;
+    }
+    enhance_edges = mode == Mode::Enhanced;
+    protect_edges = protect;
+    setMidCount(mids);
+    takeGpuStats();
+    takeQualityStats();
+}
 
 void FrameInterpolator::setQuality(int q)
 {

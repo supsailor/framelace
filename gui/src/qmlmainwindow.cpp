@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include "qmlbackend.h"
+#include "qmlsettings.h"
+#include <QSettings>
 #include "qmlsvgprovider.h"
 #include "chiaki/log.h"
 #include "chiaki/time.h"
@@ -193,6 +195,8 @@ public:
         packetLossRow = makeRow(tr("packet loss"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, packetLossValue);
         droppedFramesRow = makeRow(tr("dropped frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, droppedFramesValue);
         lostFramesRow = makeRow(tr("lost frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, lostFramesValue);
+        modeRow = makeRow(tr("F10  /  generator"), QColor(QStringLiteral("#87c8ff")), titleFont, valueFont, modeValue);
+        metricRow = makeRow(tr("GPU ms / flow risk"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, metricValue);
         spatialRow = makeRow(tr("spatial filter"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, spatialValue);
         sourceRow = makeRow(tr("source / gen fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, sourceValue);
         timingRow = makeRow(tr("step p95 / max ms"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, timingValue);
@@ -304,6 +308,16 @@ public:
         const bool fg = owner && owner->frameGenAvailable();
         spatialRow->setVisible(hasSession);
         if (owner) spatialValue->setText(owner->spatialFilterName());
+        modeRow->setVisible(fg);
+        metricRow->setVisible(fg);
+        if (fg) {
+            const auto lab = owner->labStatus();
+            modeValue->setText(lab.value("active").toString());
+            const double gpuMs = lab.value("gpu").toDouble();
+            const double risk = lab.value("bad").toDouble();
+            metricValue->setText((gpuMs < 0 ? QStringLiteral("--") : QString::number(gpuMs, 'f', 2))
+                + QStringLiteral(" / ") + (risk < 0 ? QStringLiteral("--") : QString::number(risk, 'f', 1) + "%"));
+        }
         sourceRow->setVisible(fg);
         timingRow->setVisible(fg);
         fgFpsRow->setVisible(fg);
@@ -323,6 +337,8 @@ private:
     QPointer<QmlMainWindow> owner;
     QPointer<QmlBackend> backend;
     QPointer<StreamSession> current_session;
+    QWidget *modeRow = nullptr, *metricRow = nullptr;
+    QLabel *modeValue = nullptr, *metricValue = nullptr;
     QWidget *bitrateRow = nullptr;
     QWidget *queueRow = nullptr;
     QWidget *pendingRow = nullptr;
@@ -3081,6 +3097,7 @@ void QmlMainWindow::setStatsOverlayActive(bool active)
 {
     const bool previous = stats_overlay_visible;
     stats_overlay_visible = active;
+    stats_overlay_active.storeRelease(active ? 1 : 0);
     if (stats_overlay_widget)
         stats_overlay_widget->setOverlayVisible(active);
     if (active)
@@ -5592,6 +5609,22 @@ renderer_backend_ready:
     });
 #endif
     backend = new QmlBackend(settings, this);
+#ifdef Q_OS_WIN
+    {
+        QSettings prefs;
+        labOFA = frame_interp && frame_interp->hasEngine();
+        int flags = prefs.value("FrameLab/profile", 0).toInt() & 7;
+        if ((flags & 3) == 3) flags &= ~3;
+        if (!labOFA && !(flags & 3)) flags |= 1;
+        labRequest.store(flags | (settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
+        if (!qEnvironmentVariableIsSet("FRAMELACE_VSR"))
+            vsrRequested.store(prefs.value("FrameLab/vsr", false).toBool());
+        connect(backend->qmlSettings(), &QmlSettings::frameGenMultiplierChanged, this, [this]() {
+            labRequest.store((labRequest.load() & ~8) | (this->settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
+            emit frameGenStatsChanged();
+        });
+    }
+#endif
     stats_overlay_widget = new StatsOverlayWidget(this, backend);
     notice_overlay_widget = new NoticeOverlayWidget(this);
     connect(this, &QmlMainWindow::frameGenQualityLowered, this, [this](int q) {
@@ -6977,7 +7010,7 @@ void QmlMainWindow::matchDisplayRate()
     double hz = 0.0;
     const double want_hz = settings ? settings->GetFrameGenDisplayHz() : 0;
     // Frame gen output: 60 fps at 2x, 120 fps at 4x (from a 30 fps stream).
-    const double out_fps = 30.0 * (fg_mid_count + 1);
+    const double out_fps = labRequest.load() & 8 ? 120.0 : 60.0;
     const QString m = winDisplayRateMatch(reinterpret_cast<void *>(winId()), out_fps, want_hz, &hz);
     if (!m.isEmpty())
         qCInfo(chiakiGui).noquote() << m;
@@ -7007,6 +7040,123 @@ void QmlMainWindow::setRefreshRate(double hz)
         notice_overlay_widget->showNotice(tr("Your display runs at %1 Hz, so frame generation may stutter.\n"
             "Set it to 60 or 120 Hz, or turn on G-Sync / FreeSync if your display has it.")
             .arg(qRound(hz)), 12000);
+}
+
+QVariantMap QmlMainWindow::labStatus() const
+{
+    const int flags = labRequest.load();
+    const int current = labApplied.load();
+    const int shown = current < 0 ? flags : current;
+    const auto name = [this](int bits) -> QString {
+        switch (bits & 3) {
+        case 1: return QStringLiteral("Compute");
+        case 2: return labOFA ? QStringLiteral("OFA Enhanced") : QStringLiteral("Compute Enhanced");
+        default: return labOFA ? QStringLiteral("OFA Original") : QStringLiteral("Compute");
+        }
+    };
+    bool vsr = false;
+#ifdef Q_OS_WIN
+    vsr = vsrRequested.load();
+#endif
+    return {
+        {"available", frame_interp != nullptr}, {"ofa", labOFA},
+        {"mode", flags & 3}, {"guard", bool(flags & 4)}, {"multiplier", flags & 8 ? 4 : 2},
+        {"vsr", vsr}, {"spatial", spatialFilterName()}, {"requested", name(flags)},
+        {"pending", frame_interp && current != flags},
+        {"active", name(shown) + (shown & 8 ? QStringLiteral(" 4x") : QStringLiteral(" 2x"))
+                  + (shown & 4 ? QStringLiteral(" +") : QString())},
+        {"fps", frameGenOutputFps()}, {"real", fgScheduledReal()}, {"generated", frameGenMidFps()},
+        {"p95", fgGap95()}, {"gpu", labGpuUs.load() / 1000.0}, {"bad", labBad.load() / 10.0},
+        {"poor", labPoor.load()}, {"samples", labSamples.load()}, {"quality", labQuality.load()}
+    };
+}
+
+void QmlMainWindow::labAction(int key)
+{
+#ifdef Q_OS_WIN
+    if (key == 10) { emit labRequested(); return; }
+    if (!backend || !backend->qmlSettings()) return;
+    auto *prefs = backend->qmlSettings();
+    int flags = labRequest.load();
+    QString notice;
+    if (key == 9) {
+        const bool enabled = !vsrRequested.load();
+        vsrRequested.store(enabled);
+        QSettings().setValue("FrameLab/vsr", enabled);
+        qCInfo(chiakiGui) << "RTX VSR requested:" << enabled;
+        notice = enabled ? tr("RTX VSR requested") : tr("RTX VSR off");
+    } else if (key == 11) {
+        prefs->setShowStreamStats(!prefs->showStreamStats());
+    } else {
+        if (!frame_interp) {
+            if (notice_overlay_widget) notice_overlay_widget->showNotice(tr("Enable Frame Generation in Video settings"), 2000);
+            return;
+        }
+        if (key == 6) {
+            int next = ((flags & 3) + 1) % 3;
+            if (!labOFA && next == 0) next = 1;
+            flags = (flags & ~3) | next;
+        } else if (key >= 20 && key <= 22) {
+            if (key == 20 && !labOFA) return;
+            flags = (flags & ~3) | (key - 20);
+        } else if (key == 7) {
+            prefs->setFrameGenMultiplier((flags & 8) ? 2 : 4);
+            flags = (flags & ~8) | (prefs->frameGenMultiplier() == 4 ? 8 : 0);
+        } else if (key == 8) {
+            flags ^= 4;
+        } else return;
+        labRequest.store(flags);
+        QSettings().setValue("FrameLab/profile", flags & 7);
+        notice = labStatus().value("requested").toString() + (flags & 8 ? "   4x" : "   2x")
+                 + (flags & 4 ? tr("   Edge guard on") : tr("   Edge guard off"));
+    }
+    emit frameGenStatsChanged();
+    if (notice_overlay_widget && !labVisible.load() && !notice.isEmpty())
+        notice_overlay_widget->showNotice(notice, 1500);
+#else
+    Q_UNUSED(key);
+#endif
+}
+
+void QmlMainWindow::applyLabMode()
+{
+#ifdef Q_OS_WIN
+    if (!frame_interp) return;
+    frame_interp->setDiagnostics(labVisible.load() || stats_overlay_active.loadAcquire() != 0);
+    const int flags = labRequest.load();
+    if (labApplied.load() == flags || fg_showing_mid || fg_has_pending_real || fg_mids_left) return;
+    const int mids = flags & 8 ? 3 : 1;
+    if (fg_mid_count != mids) {
+        fg_mid_count = mids;
+        fg_next_slot_us = 0;
+        fg_vsync_period_us = 0;
+        fg_hold_until_us = fg_hold_in_us = 0;
+    }
+    frame_interp->configure(static_cast<FrameInterpolator::Mode>(flags & 3), flags & 4, mids);
+    labGpuUs.store(-1);
+    labBad.store(-1);
+    labSamples.store(0);
+    labPoor.store(-1);
+    labQuality.store(frame_interp->qualityLevel());
+    fg_win_start_us = fg_win_mid = fg_win_real = 0;
+    fg_output_fps.store(0);
+    fg_mid_fps.store(0);
+    scheduledReal.store(0);
+    gap95Us.store(0);
+    gapMaxUs.store(0);
+    scheduledCount = 0;
+    lastAdvanceUs = 0;
+    meas_last_log_us = 0;
+    meas_gap_ms.clear();
+    meas_lat_ms.clear();
+    meas_presents = meas_deferred = fg_presents_skipped = 0;
+    fg_skip_next_window = true;
+    fg_lead_floor_us = 0;
+    labApplied.store(flags);
+    qCInfo(chiakiGui) << "[FrameLab] mode" << (flags & 3) << "compute" << frame_interp->usesComputeFlow()
+                      << "multiplier" << mids + 1 << "guard" << bool(flags & 4);
+    emit frameGenStatsChanged();
+#endif
 }
 
 void QmlMainWindow::fgReset()
@@ -7046,6 +7196,10 @@ void QmlMainWindow::fgReset()
     gapMaxUs.store(0);
     scheduledReal.store(0);
     spatialFilter.store(0);
+    labApplied.store(-1);
+    labGpuUs.store(-1);
+    labBad.store(-1);
+    labSamples.store(0);
     fg_win_start_us = 0;
     fg_win_mid = fg_win_real = 0;
     fg_output_fps.store(0.0, std::memory_order_release);
@@ -7645,6 +7799,10 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
                  << " mid_n=" << g.mid.n << " mid_avg=" << g.mid.avg << " mid_p99=" << g.mid.p99
                  << " mid_max=" << g.mid.max;
             const FrameInterpolator::QualityStats q = frame_interp->takeQualityStats();
+            labGpuUs.store(g.mid.n > 0 && g.of.n > 0 ? qRound(1000 * g.total_avg) : -1);
+            labBad.store(q.n ? qRound(1000 * q.bad_avg) : -1);
+            labSamples.store(q.n);
+            labPoor.store(q.n ? q.poor_frames : -1);
             if (q.n)
                 line << " q_n=" << q.n << " q_bad=" << q.bad_avg << " q_hold=" << q.hold_avg
                      << " q_poor=" << q.poor_frames << " q_motion=" << q.motion_avg
@@ -8067,6 +8225,7 @@ void QmlMainWindow::render()
             direct_frame = {};
             fgReset();
         }
+        applyLabMode();
         bool fg_active = false;
         bool fg_advanced = false;
         if (incoming) {
@@ -8120,6 +8279,7 @@ void QmlMainWindow::render()
             if (pl_gpu gpu = placeboGpu())
                 pl_gpu_finish(gpu);
             frame_interp->setQuality(q);
+            labQuality.store(q);
             fg_skip_next_window = true;
             // The lead floor follows measured GPU time; start over at the lighter level.
             fg_lead_floor_us = 0;
@@ -9034,12 +9194,13 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
     if (event->modifiers() == Qt::NoModifier) {
         switch (event->key()) {
 #ifdef Q_OS_WIN
+        case Qt::Key_F6:
+        case Qt::Key_F7:
+        case Qt::Key_F8:
         case Qt::Key_F9:
-            if (!event->isAutoRepeat()) {
-                const bool enabled = !vsrRequested.load();
-                vsrRequested.store(enabled);
-                qCInfo(chiakiGui) << "RTX VSR requested:" << enabled;
-            }
+        case Qt::Key_F10:
+            if (!event->isAutoRepeat())
+                labAction(6 + event->key() - Qt::Key_F6);
             return true;
 #endif
         case Qt::Key_F11:
@@ -9132,6 +9293,13 @@ bool QmlMainWindow::event(QEvent *event)
         if (handleShortcut(static_cast<QKeyEvent*>(event)))
             return true;
     case QEvent::KeyRelease:
+#ifdef Q_OS_WIN
+        if (event->type() == QEvent::KeyRelease) {
+            const auto *key = static_cast<QKeyEvent*>(event);
+            if (key->modifiers() == Qt::NoModifier && key->key() >= Qt::Key_F6 && key->key() <= Qt::Key_F10)
+                return true;
+        }
+#endif
         if (session && !grab_input) {
             QKeyEvent *e = static_cast<QKeyEvent*>(event);
             if (!e->spontaneous()) {
