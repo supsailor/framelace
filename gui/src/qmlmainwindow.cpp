@@ -82,6 +82,10 @@ extern "C" {
 #include <objc/runtime.h>
 #endif
 
+#ifdef Q_OS_WIN
+#include "rtxvideobridge.hpp"
+#endif
+
 Q_LOGGING_CATEGORY(chiakiGui, "chiaki.gui", QtInfoMsg);
 
 class TimedMutexLocker
@@ -2924,6 +2928,9 @@ QmlMainWindow::~QmlMainWindow()
     }
     pl_cache_destroy(&placebo_cache);
     pl_queue_destroy(&placebo_queue);
+#ifdef Q_OS_WIN
+    vsrBridge.reset();
+#endif
     pl_renderer_destroy(&placebo_renderer);
     // User shader hooks hold a reference to the GPU (their descriptors destroy
     // buffers/textures via p->gpu), so they must be released before the GPU is.
@@ -5190,6 +5197,9 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 
         delete frame_interp;
         frame_interp = nullptr;
+#ifdef Q_OS_WIN
+        vsrBridge.reset();
+#endif
         if (placebo_vulkan)
             pl_vulkan_destroy(&placebo_vulkan);
         if (placebo_vk_inst)
@@ -5289,6 +5299,9 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
             VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME,
             nullptr, // frame generation (optical flow), only when requested
+#ifdef Q_OS_WIN
+            nullptr, nullptr, // optional D3D11 interop
+#endif
         };
         // Frame generation only runs on the direct mapping path. When it is off
         // the device is created exactly as upstream does.
@@ -5314,7 +5327,11 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             vulkan_params.features = FrameInterpolator::requiredFeatures();
         }
 #endif
-        // Test switch: pick a GPU by (part of) its name, e.g.
+    #ifdef Q_OS_WIN
+        opt_dev_extensions[vulkan_params.num_opt_extensions++] = "VK_KHR_external_memory_win32";
+        opt_dev_extensions[vulkan_params.num_opt_extensions++] = "VK_KHR_external_semaphore_win32";
+#endif
+    // Test switch: pick a GPU by (part of) its name, e.g.
         // CHIAKI_VULKAN_DEVICE=780M. Unset -> libplacebo's default choice.
         const QString vk_device_name = qEnvironmentVariable("CHIAKI_VULKAN_DEVICE");
         if (!vk_device_name.isEmpty()) {
@@ -8870,8 +8887,40 @@ void QmlMainWindow::render()
                                                fsr_hook, fsrcnnx_hook_8, fsrcnnx_hook_16);
         }
     }
-    spatialFilter.store(!fsrcnnx_hook ? 0 : fsrcnnx_hook == fsr_hook ? 1 :
-                        fsrcnnx_hook == fsrcnnx_hook_8 ? 2 : 3);
+    int filterId = !fsrcnnx_hook ? 0 : fsrcnnx_hook == fsr_hook ? 1 :
+                   fsrcnnx_hook == fsrcnnx_hook_8 ? 2 : 3;
+    const struct pl_frame *presentation = &direct_render_frame;
+#ifdef Q_OS_WIN
+    // Never mutate FG-owned surfaces. Scale only the selected presentation frame.
+    struct pl_frame vsrOutput{};
+    if (vsrRequested.load()) {
+        filterId = 6;
+        if (bypass_frame_queue && placebo_vulkan && direct_render_frame.num_planes > 0 &&
+            video_mode == VideoMode::Normal &&
+            !pl_color_space_is_hdr(&direct_render_frame.color) &&
+            !pl_color_space_is_hdr(&target_frame.color)) {
+            const auto &r = direct_render_frame.crop;
+            const int iw = qRound(fabsf(pl_rect_w(r))), ih = qRound(fabsf(pl_rect_h(r)));
+            const int ow = qRound(fabsf(pl_rect_w(target_frame.crop)));
+            const int oh = qRound(fabsf(pl_rect_h(target_frame.crop)));
+            if (iw > 0 && ih > 0 && !(iw % 2) && !(ih % 2) &&
+                ow > iw && oh > ih && ow <= 3840 && oh <= 2160) {
+                if (!vsrBridge || !vsrBridge->matches(placebo_vulkan,iw,ih,ow,oh))
+                    vsrBridge = std::make_unique<RtxVideoBridge>(placebo_vulkan,iw,ih,ow,oh);
+                if (vsrBridge->process(placebo_renderer,direct_render_frame,vsrOutput)) {
+                    presentation = &vsrOutput;
+                    fsrcnnx_hook = nullptr;
+                    filterId = 4;
+                } else {
+                    filterId = 5;
+                }
+            }
+        }
+    } else if (vsrBridge) {
+        vsrBridge.reset();
+    }
+#endif
+    spatialFilter.store(filterId);
     const struct pl_hook *active_hooks[] = {fsrcnnx_hook};
     if (fsrcnnx_hook) {
         params.hooks = active_hooks;
@@ -8948,7 +8997,7 @@ void QmlMainWindow::render()
     if (render_call_begin_us >= render_setup_begin_us)
         logRenderSetupStats(render_call_begin_us, render_call_begin_us - render_setup_begin_us);
     if (!(bypass_frame_queue
-        ? pl_render_image(placebo_renderer, &direct_render_frame, &target_frame, &params)
+        ? pl_render_image(placebo_renderer, presentation, &target_frame, &params)
         : pl_render_image_mix(placebo_renderer, &frame_mix, &target_frame, &params)))
     {
         qCWarning(chiakiGui) << "Failed to render Placebo frame!";
@@ -8984,6 +9033,15 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
 {
     if (event->modifiers() == Qt::NoModifier) {
         switch (event->key()) {
+#ifdef Q_OS_WIN
+        case Qt::Key_F9:
+            if (!event->isAutoRepeat()) {
+                const bool enabled = !vsrRequested.load();
+                vsrRequested.store(enabled);
+                qCInfo(chiakiGui) << "RTX VSR requested:" << enabled;
+            }
+            return true;
+#endif
         case Qt::Key_F11:
             if (windowState() != Qt::WindowFullScreen)
                 fullscreenTime();
