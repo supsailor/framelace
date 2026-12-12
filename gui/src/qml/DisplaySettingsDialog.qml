@@ -29,6 +29,23 @@ DialogView {
             rowSpacing: 10
             columnSpacing: 20
 
+            RowLayout {
+                Layout.columnSpan: 3
+                Layout.alignment: Qt.AlignHCenter
+                visible: Qt.platform.os === "windows"
+                spacing: 12
+                C.Button {
+                    text: "Frame Generation Lab    ·    F10"
+                    Material.roundedScale: Material.SmallScale
+                    onClicked: Chiaki.window.labAction(10)
+                }
+                Label {
+                    color: "#a3a9b8"
+                    text: (Chiaki.window.labStatus.available ? Chiaki.window.labStatus.requested + "   " + Chiaki.window.labStatus.multiplier + "×" : "FG off")
+                        + (Chiaki.window.labStatus.vsr ? "   ·   RTX VSR" : "")
+                }
+            }
+
             Label {
                 Layout.alignment: Qt.AlignRight
                 text: qsTr("Target Primaries:")

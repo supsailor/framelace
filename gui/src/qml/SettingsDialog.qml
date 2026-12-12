@@ -1128,6 +1128,23 @@ DialogView {
                         text: qsTr("(Checked)")
                     }
 
+                    RowLayout {
+                        Layout.columnSpan: 3
+                        Layout.alignment: Qt.AlignHCenter
+                        visible: Qt.platform.os === "windows"
+                        spacing: 12
+                        C.Button {
+                            text: "Frame Generation Lab    ·    F10"
+                            Material.roundedScale: Material.SmallScale
+                            onClicked: Chiaki.window.labAction(10)
+                        }
+                        Label {
+                            color: "#a3a9b8"
+                            text: (Chiaki.window.labStatus.available ? Chiaki.window.labStatus.requested + "   " + Chiaki.window.labStatus.multiplier + "×" : "FG off")
+                                + (Chiaki.window.labStatus.vsr ? "   ·   RTX VSR" : "")
+                        }
+                    }
+
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("Frame Generation Quality:")
@@ -1166,13 +1183,11 @@ DialogView {
                         model: [qsTr("60 fps (2x)"), qsTr("120 fps (4x)")]
                         currentIndex: Math.max(0, values.indexOf(Chiaki.settings.frameGenMultiplier))
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("4x shows three generated frames between two stream frames (30 to 120 fps). Turn VSync on for even pacing. Restarts the application.")
+                        ToolTip.text: qsTr("4x shows three generated frames between two stream frames (30 to 120 fps). Turn VSync on for even pacing. You can switch during the stream with F7.")
                         onActivated: (index) => {
                             if (values[index] === Chiaki.settings.frameGenMultiplier)
                                 return;
                             Chiaki.settings.frameGenMultiplier = values[index];
-                            if (Chiaki.settings.restartApplication())
-                                Qt.quit();
                         }
                     }
 
@@ -1526,7 +1541,7 @@ DialogView {
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
                         enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
+                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → %1)").arg(Chiaki.settings.frameGenMultiplier * 30) : currentText
                         currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsLocalPS4 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsLocalPS4 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS4
@@ -1546,7 +1561,7 @@ DialogView {
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
                         enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
+                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → %1)").arg(Chiaki.settings.frameGenMultiplier * 30) : currentText
                         currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsRemotePS4 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsRemotePS4 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS4
@@ -1566,7 +1581,7 @@ DialogView {
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
                         enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
+                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → %1)").arg(Chiaki.settings.frameGenMultiplier * 30) : currentText
                         currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsLocalPS5 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsLocalPS5 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS5
@@ -1586,7 +1601,7 @@ DialogView {
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
                         enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
+                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → %1)").arg(Chiaki.settings.frameGenMultiplier * 30) : currentText
                         currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsRemotePS5 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsRemotePS5 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS5
