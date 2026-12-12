@@ -47,8 +47,8 @@ public:
     // (i < midCount()): t = (i + 1) / (midCount() + 1) between A and B.
     const struct pl_frame *midFrame(int i = 0) const { return &mids[i]; }
     // 1 = 2x (one frame at t = 0.5, the default), 3 = 4x (t = 0.25, 0.5, 0.75).
-    static constexpr int kMaxMids = 3;
-    void setMidCount(int n) { num_mids = n >= 3 ? 3 : 1; }
+    static constexpr int kMaxMids = 7;
+    void setMidCount(int n) { num_mids = n >= 7 ? 7 : n >= 3 ? 3 : 1; }
     int midCount() const { return num_mids; }
     // 0 high / 1 balanced / 2 fast, as passed to create()
     int qualityLevel() const { return quality; }
