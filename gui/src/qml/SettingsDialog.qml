@@ -1204,11 +1204,11 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        readonly property var values: [0, 60, 120]
+                        readonly property var values: Qt.platform.os === "windows" ? [0, 60, 120, 240] : [0, 60, 120]
                         Layout.preferredWidth: 400
                         visible: Qt.platform.os === "osx" || Qt.platform.os === "windows"
                         enabled: frameGenCheck.enabled && Chiaki.settings.frameGenEnabled
-                        model: [qsTr("Automatic"), qsTr("60 Hz (lowest latency)"), qsTr("120 Hz (fewer dropped frames)")]
+                        model: [qsTr("Automatic"), qsTr("60 Hz (lowest latency)"), qsTr("120 Hz (fewer dropped frames)")].concat(Qt.platform.os === "windows" ? ["240 Hz (8× beta)"] : [])
                         ToolTip.visible: hovered
                         ToolTip.text: Qt.platform.os === "windows"
                             ? qsTr("Refresh rate the display runs at while streaming with frame generation. Automatic keeps the current refresh when it is a multiple of the output (60 fps, or 120 fps at 4x) and otherwise switches to the closest one that is, e.g. 144 Hz to 120 Hz. A chosen rate the display does not offer counts as Automatic. Applies from the next stream.")

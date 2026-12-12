@@ -20,7 +20,7 @@ Item {
     Window {
         id: lab
         visible: false
-        title: "Framelace RTX   /   Frame Generation Lab  ·  09"
+        title: "Framelace RTX   /   Frame Generation Lab  ·  10"
         flags: Qt.Tool | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
         transientParent: Chiaki.window
         color: "#0d1018"
@@ -165,18 +165,23 @@ Item {
                     keyHint: "F8"; value: lab.stateData.guard; enabled: lab.stateData.available
                     onFlip: lab.change(8)
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Choice { text: "PresentMon · 20 s"; enabled: lab.live && !lab.stateData.scanning; onClicked: lab.change(41) }
+                    Caption { text: lab.stateData.scan; Layout.preferredWidth: 242; elide: Text.ElideRight }
+                }
                 Caption { text: lab.t("Масштабирование без VSR", "Scaling without VSR") }
                 RowLayout {
                     Layout.fillWidth: true
                     enabled: !lab.stateData.vsr
                     Repeater {
-                        model: ["Auto", "Bilinear", "Lanczos", "CNN 16", "FSR"]
+                        model: ["Auto", "Linear", "Lanczos", "CNN 16", "FSR", "NIS", "1:1"]
                         delegate: Choice {
                             required property int index
                             required property string modelData
                             text: modelData
                             selected: lab.stateData.scale === index
-                            onClicked: lab.change(30 + index)
+                            onClicked: lab.change(index < 5 ? 30 + index : 34 + index)
                         }
                     }
                 }
