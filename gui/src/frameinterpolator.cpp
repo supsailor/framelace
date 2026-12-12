@@ -415,7 +415,9 @@ vec4 pick_motion(vec2 x, vec2 inv)
         return vec4(0.0, 0.0, pe, 0.0);
     // Keep clean camera pans moving. Fall back only if the photometric match also fails.
     float risk = max(split, smoothstep(0.65, 1.65, mb.w));
-    float hold = fg_guard * risk * smoothstep(0.035, 0.115, best_pe);
+    // Lower the rejection threshold only at split motion boundaries with poor matches.
+    float occlusion = fg_enhanced * split * smoothstep(0.015, 0.085, best_pe);
+    float hold = fg_guard * max(risk * smoothstep(0.035, 0.115, best_pe), occlusion);
     return vec4(best, best_pe, hold);
 }
 

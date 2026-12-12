@@ -5620,7 +5620,7 @@ renderer_backend_ready:
         if (!qEnvironmentVariableIsSet("FRAMELACE_VSR"))
             vsrRequested.store(prefs.value("FrameLab/vsr", false).toBool());
         connect(backend->qmlSettings(), &QmlSettings::frameGenMultiplierChanged, this, [this]() {
-            labRequest.store((labRequest.load() & ~8) | (this->settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
+            labRequest.store((labRequest.load() & ~24) | (this->settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
             emit frameGenStatsChanged();
         });
     }
@@ -7025,6 +7025,7 @@ void QmlMainWindow::matchDisplayRate()
 // refresh, paced by VSync); log a warning for other rates.
 void QmlMainWindow::setRefreshRate(double hz)
 {
+    labHz.store(qRound(hz));
     bool ok = hz <= 0.0 || std::fabs(hz - 60.0) <= 0.5;
 #ifdef Q_OS_MACOS
     ok = ok || std::fabs(hz - 120.0) <= 0.6; // vblank pacing: every 2nd refresh
@@ -7054,16 +7055,25 @@ QVariantMap QmlMainWindow::labStatus() const
         default: return labOFA ? QStringLiteral("OFA Original") : QStringLiteral("Compute");
         }
     };
+    QVariantList history;
+    const unsigned cursor = labCursor.load();
+    for (unsigned i = 0; i < 96; ++i)
+        history.append(labHistory[(cursor + i) % 96].load() / 1000.0);
     bool vsr = false;
 #ifdef Q_OS_WIN
     vsr = vsrRequested.load();
 #endif
     return {
         {"available", frame_interp != nullptr}, {"ofa", labOFA},
-        {"mode", flags & 3}, {"guard", bool(flags & 4)}, {"multiplier", flags & 8 ? 4 : 2},
+        {"mode", flags & 3}, {"guard", bool(flags & 4)}, {"multiplier", flags & 16 ? 8 : flags & 8 ? 4 : 2},
+        {"scale", labScale.load()}, {"hz", labHz.load()}, {"clockMode", labClock.load()},
+        {"dwm", labPeriod.load() > 0 ? 1000000.0 / labPeriod.load() : 0.0},
+        {"history", history}, {"present", labPresent.load()/100.0}, {"tail", labTail.load()/1000.0},
+        {"late", labLate.load()}, {"drain", labDrain.load()}, {"loss", labLoss.load()},
+        {"fast", labFast.load()}, {"latency", labLatency.load()/1000.0},
         {"vsr", vsr}, {"spatial", spatialFilterName()}, {"requested", name(flags)},
         {"pending", frame_interp && current != flags},
-        {"active", name(shown) + (shown & 8 ? QStringLiteral(" 4x") : QStringLiteral(" 2x"))
+        {"active", name(shown) + (shown & 16 ? QStringLiteral(" 8x") : shown & 8 ? QStringLiteral(" 4x") : QStringLiteral(" 2x"))
                   + (shown & 4 ? QStringLiteral(" +") : QString())},
         {"fps", frameGenOutputFps()}, {"real", fgScheduledReal()}, {"generated", frameGenMidFps()},
         {"p95", fgGap95()}, {"gpu", labGpuUs.load() / 1000.0}, {"bad", labBad.load() / 10.0},
@@ -7079,7 +7089,13 @@ void QmlMainWindow::labAction(int key)
     auto *prefs = backend->qmlSettings();
     int flags = labRequest.load();
     QString notice;
-    if (key == 9) {
+    if (key >= 30 && key <= 34) {
+        labScale.store(key - 30);
+        qCInfo(chiakiGui) << "[FrameLab] base scaler" << key - 30;
+    } else if (key == 35) {
+        labFast.store(!labFast.load());
+        qCInfo(chiakiGui) << "[FrameLab] low latency" << labFast.load();
+    } else if (key == 9) {
         const bool enabled = !vsrRequested.load();
         vsrRequested.store(enabled);
         QSettings().setValue("FrameLab/vsr", enabled);
@@ -7099,15 +7115,19 @@ void QmlMainWindow::labAction(int key)
         } else if (key >= 20 && key <= 22) {
             if (key == 20 && !labOFA) return;
             flags = (flags & ~3) | (key - 20);
-        } else if (key == 7) {
-            prefs->setFrameGenMultiplier((flags & 8) ? 2 : 4);
-            flags = (flags & ~8) | (prefs->frameGenMultiplier() == 4 ? 8 : 0);
+        } else if (key == 38) {
+            if (labHz.load() < 239) return;
+            flags = (flags & ~8) | 16;
+        } else if (key == 7 || key == 36 || key == 37) {
+            const int mult = key == 36 ? 2 : key == 37 ? 4 : (flags & 8) ? 2 : 4;
+            prefs->setFrameGenMultiplier(mult);
+            flags = (flags & ~24) | (mult == 4 ? 8 : 0);
         } else if (key == 8) {
             flags ^= 4;
         } else return;
         labRequest.store(flags);
         QSettings().setValue("FrameLab/profile", flags & 7);
-        notice = labStatus().value("requested").toString() + (flags & 8 ? "   4x" : "   2x")
+        notice = labStatus().value("requested").toString() + (flags & 16 ? "   8x" : flags & 8 ? "   4x" : "   2x")
                  + (flags & 4 ? tr("   Edge guard on") : tr("   Edge guard off"));
     }
     emit frameGenStatsChanged();
@@ -7125,12 +7145,16 @@ void QmlMainWindow::applyLabMode()
     frame_interp->setDiagnostics(labVisible.load() || stats_overlay_active.loadAcquire() != 0);
     const int flags = labRequest.load();
     if (labApplied.load() == flags || fg_showing_mid || fg_has_pending_real || fg_mids_left) return;
-    const int mids = flags & 8 ? 3 : 1;
+    const int mids = flags & 16 ? 7 : flags & 8 ? 3 : 1;
     if (fg_mid_count != mids) {
         fg_mid_count = mids;
         fg_next_slot_us = 0;
         fg_vsync_period_us = 0;
         fg_hold_until_us = fg_hold_in_us = 0;
+        fg_drain = false;
+        fg_lag_ema_us = 0;
+        fg_behind = 0;
+        for (auto &q : fg_queue) q.slot_us = 0;
     }
     frame_interp->configure(static_cast<FrameInterpolator::Mode>(flags & 3), flags & 4, mids);
     labGpuUs.store(-1);
@@ -7152,6 +7176,11 @@ void QmlMainWindow::applyLabMode()
     meas_presents = meas_deferred = fg_presents_skipped = 0;
     fg_skip_next_window = true;
     fg_lead_floor_us = 0;
+    labPresent.store(0); labTail.store(0); labLatency.store(0);
+    labLate.store(0); labDrain.store(0); labLoss.store(0);
+    for (auto &v : labHistory) v.store(0);
+    labCursor.store(0);
+    meas_last_image_us = 0;
     labApplied.store(flags);
     qCInfo(chiakiGui) << "[FrameLab] mode" << (flags & 3) << "compute" << frame_interp->usesComputeFlow()
                       << "multiplier" << mids + 1 << "guard" << bool(flags & 4);
@@ -7161,6 +7190,14 @@ void QmlMainWindow::applyLabMode()
 
 void QmlMainWindow::fgReset()
 {
+    fg_vblank_us = fg_vsync_period_us = 0;
+    fg_lead_us = 12000;
+    labClock.store(0); labPeriod.store(0);
+    if (labRequest.load() & 16) labRequest.store((labRequest.load() & ~16) | 8);
+    labReason = labCatch = labBehind = labLag = labOmitted = 0;
+    fg_last_log_us = 0;
+    fg_stat_mid = fg_stat_real = fg_stat_skipped = fg_stat_late = 0;
+    fg_stat_nomid = fg_stat_stream_lost = fg_stat_drained = 0;
     pl_gpu gpu = placeboGpu();
     for (auto &q : fg_queue)
         pl_unmap_avframe(gpu, &q.frame);
@@ -7310,19 +7347,43 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_next_slot_us = 0;
         fg_last_due_us = 0;
         fg_behind = 0;
-        fg_drain = true; // show this frame without a generated frame before it
+        labReason = 1; fg_drain = true; // show this frame without a generated frame before it
         fg_stat_catch_up++;
     }
 
     const qint64 interval_us = static_cast<qint64>(fg_interval_ms * 1000.0);
-    qint64 due = now_us + fg_buffer_us;
+    qint64 due = now_us + (labFast.load() ? 0 : fg_buffer_us);
     bool vs_pacing = false;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     int64_t vb = 0, per = 0;
 #ifdef Q_OS_MACOS
     vs_pacing = present_vsync_enabled && macVsyncGet(&vb, &per);
 #else
-    vs_pacing = present_vsync_enabled && render_backend == RenderBackend::Vulkan && winVsyncGet(&vb, &per);
+    vs_pacing = present_vsync_enabled && render_backend == RenderBackend::Vulkan && winVsyncGet(&vb, &per) && per > 0;
+    const int measured = vs_pacing ? int(per) : 0;
+    const double target = (stream_configured_frame_interval_ms > 0 ? stream_configured_frame_interval_ms : 1000.0/30) * 1000.0 / (fg_mid_count + 1);
+    // FIFO remains enabled. A non-integral display ratio must not accelerate the source clock.
+    if (vs_pacing) {
+        const double snapped = per * qMax(1, qRound(target / per));
+        if (std::fabs(snapped - target) > target * 0.015)
+            vs_pacing = false;
+    }
+    const int clock = vs_pacing ? 1 : measured ? 2 : 0;
+    labPeriod.store(measured);
+    if (labClock.exchange(clock) != clock) {
+        qCInfo(chiakiGui) << "[FrameLab] clock" << clock << "DWM us" << measured << "target us" << target << "screen Hz" << labHz.load();
+        fg_next_slot_us = 0;
+        fg_lag_ema_us = 0; fg_behind = 0; fg_drain = false;
+        for (auto &q : fg_queue) q.slot_us = 0;
+    }
+    if (!vs_pacing) {
+        fg_vsync_period_us = fg_vblank_us = 0;
+        // Smooth small arrival jitter, never accumulate more than 2 ms of phase delay.
+        if (!labFast.load() && fg_last_due_us && !catch_up) {
+            const qint64 delta = fg_last_due_us + qRound64(target * (fg_mid_count + 1)) - due;
+            if (delta > 0 && delta < 6000) due += qMin<qint64>(2000, delta);
+        }
+    }
 #endif
 #endif
     // Safety net: frames keep arriving but none reaches the screen (each is
@@ -7382,7 +7443,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         // sooner and a missed refresh costs 8 ms instead of 17.
         const qint64 img_us = static_cast<qint64>(qBound(4.0, fg_interval_ms / (fg_mid_count + 1), 30.0) * 1000.0);
         const qint64 step = per * qMax<qint64>(1, (img_us + per / 2) / per);
-        const qint64 ideal = snap_up(now_us + fg_buffer_us + fg_lead_us);
+        const qint64 ideal = snap_up(now_us + (labFast.load() ? 0 : fg_buffer_us) + fg_lead_us);
         qint64 v = ideal;
         if (fg_next_slot_us > 0 && fg_next_slot_us > now_us - 100000) {
             const qint64 next = snap_near(fg_next_slot_us);
@@ -7415,7 +7476,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
             fg_behind = 0;
         }
         if (fg_behind >= 3) {
-            fg_drain = true; // show the next real frame in its mid slot
+            labReason = 2; fg_drain = true; // show the next real frame in its mid slot
             fg_behind = 0;
         }
         slot_us = v;
@@ -7438,7 +7499,7 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
     bool advanced = false;
     constexpr qint64 slack_us = 1000; // timers fire up to ~1 ms early/late
     // One displayed image's time: half a stream frame at 2x, a quarter at 4x.
-    const qint64 half_us = static_cast<qint64>(qBound(4.0, fg_interval_ms / (fg_mid_count + 1), 30.0) * 1000.0);
+    const qint64 half_us = qRound64(qBound(4.0, (stream_configured_frame_interval_ms > 0 ? stream_configured_frame_interval_ms : fg_interval_ms) / (fg_mid_count + 1), 30.0) * 1000.0);
     // VSync pacing: the GPU work (interpolation) starts fg_lead_us before the
     // image's vblank, but the present must not go out more than one refresh
     // early or FIFO shows it on an earlier vblank. At 120 Hz the GPU needs
@@ -7580,6 +7641,11 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             if (drain) {
                 fg_drain = false;
                 fg_stat_drained++;
+                labOmitted += fg_mid_count;
+                if (labReason == 1) ++labCatch;
+                if (labReason == 2) ++labBehind;
+                if (labReason == 3) ++labLag;
+                labReason = 0;
             } else if (a) {
                 fg_stat_nomid++;
             }
@@ -7660,7 +7726,8 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         const double slot_us = (stream_configured_frame_interval_ms > 0.0 ? stream_configured_frame_interval_ms : 33.333) * 1000.0 / (fg_mid_count + 1);
         const double lag_us = qMin<double>(present_us - fg_shown_due_us, 100000.0);
         fg_lag_ema_us = fg_lag_ema_us * 0.9 + lag_us * 0.1;
-        if (!fg_drain && fg_lag_ema_us > slot_us * 1.1) {
+        if (fg_vsync_period_us > 0 && !fg_drain && fg_lag_ema_us > slot_us * 1.1) {
+            labReason = 3;
             fg_drain = true;
             fg_lag_ema_us -= slot_us;
         }
@@ -7668,7 +7735,13 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     if (meas_new_image) {
         meas_new_image = false;
         if (meas_last_image_us > 0 && present_us > meas_last_image_us && meas_gap_ms.size() < 4096)
-            meas_gap_ms.push_back((present_us - meas_last_image_us) / 1000.0f);
+            {
+                const auto gap = present_us - meas_last_image_us;
+                meas_gap_ms.push_back(gap / 1000.0f);
+                const auto idx = labCursor.load();
+                labHistory[idx % 96].store(int(qMin<qint64>(gap, 1000000)));
+                labCursor.store(idx + 1);
+            }
         // VSync pacing: an image that missed its vblank although it was
         // scheduled right after the previous one means the lead was too short
         // for the GPU; add 1 ms (max 26 ms). Every 3 s without a miss: -0.25 ms,
@@ -7720,6 +7793,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
 
     if (meas_last_log_us == 0)
         meas_last_log_us = present_us;
+    const double labSeconds = (present_us - meas_last_log_us) / 1e6;
     if (present_us - meas_last_log_us < 10 * 1000000LL)
         return;
     meas_last_log_us = present_us;
@@ -7755,11 +7829,14 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     QString msg;
     {
         QDebug line(&msg);
+        labPresent.store(qRound(meas_presents * 100.0 / labSeconds));
+        labTail.store(qRound(gap_p99 * 1000.0));
+        labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
              << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
              << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
-             << " img_n=" << meas_gap_ms.size()
+             << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
              << " img_gap_p50_ms=" << gap_p50 << " img_gap_p99_ms=" << gap_p99
              << " img_gap_max_ms=" << gap_max << " hitches=" << hitches << " stalls=" << stalls
              << " lost=" << lost << " slot_ms=" << expected_ms
@@ -7825,6 +7902,12 @@ void QmlMainWindow::fgLogStats(qint64 now_us)
         return;
     const double secs = fg_last_log_us > 0 ? (now_us - fg_last_log_us) / 1e6 : 0.0;
     fg_last_log_us = now_us;
+    if (secs <= 0) return;
+    labLate.store(int(fg_stat_late)); labDrain.store(labOmitted); labLoss.store(int(fg_stat_stream_lost));
+    qCInfo(chiakiGui) << "[FrameLab] clock=" << labClock.load() << "dwm_us=" << labPeriod.load()
+        << "screen_hz=" << labHz.load() << "omitted=" << labOmitted << "burst=" << labCatch
+        << "backlog=" << labBehind << "present_lag=" << labLag << "multiplier=" << fg_mid_count+1;
+    labCatch = labBehind = labLag = labOmitted = 0;
     qCInfo(chiakiGui).nospace() << "[framegen] produced=" << frame_interp->producedFrames()
         << " failed=" << frame_interp->failedFrames()
         << " interval_ms=" << fg_interval_ms
@@ -9047,8 +9130,16 @@ void QmlMainWindow::render()
                                                fsr_hook, fsrcnnx_hook_8, fsrcnnx_hook_16);
         }
     }
+    const int scale = labScale.load();
+    if (scale == 1 || scale == 2) {
+        fsrcnnx_hook = nullptr;
+        params.upscaler = pl_find_filter_config(scale == 1 ? "bilinear" : "lanczos", PL_FILTER_UPSCALING);
+    } else if (hint_frame && scale >= 3 && fabsf(pl_rect_w(target_frame.crop)) > fabsf(pl_rect_w(hint_frame->crop))) {
+        fsrcnnx_hook = scale == 3 ? fsrcnnx_hook_16 : fsr_hook;
+    }
     int filterId = !fsrcnnx_hook ? 0 : fsrcnnx_hook == fsr_hook ? 1 :
                    fsrcnnx_hook == fsrcnnx_hook_8 ? 2 : 3;
+    if (scale == 1 || scale == 2) filterId = scale == 1 ? 8 : 7;
     const struct pl_frame *presentation = &direct_render_frame;
 #ifdef Q_OS_WIN
     // Never mutate FG-owned surfaces. Scale only the selected presentation frame.
