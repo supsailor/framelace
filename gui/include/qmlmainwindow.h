@@ -39,6 +39,10 @@ extern "C" {
 
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui);
 
+#ifdef Q_OS_WIN
+#include <memory>
+class RtxVideoBridge;
+#endif
 class Settings;
 class StreamSession;
 class QmlBackend;
@@ -143,6 +147,9 @@ public:
         case 1: return QStringLiteral("FSR");
         case 2: return QStringLiteral("FSRCNNX 8");
         case 3: return QStringLiteral("FSRCNNX 16");
+        case 4: return QStringLiteral("VSR request");
+        case 5: return QStringLiteral("VSR fallback");
+        case 6: return QStringLiteral("VSR bypass");
         default: return QStringLiteral("Base");
         }
     }
@@ -388,6 +395,10 @@ private:
     qint64 fg_win_start_us = 0;
     quint64 fg_win_mid = 0, fg_win_real = 0;
     std::atomic<int> spatialFilter{0};
+#ifdef Q_OS_WIN
+    std::atomic<bool> vsrRequested{qEnvironmentVariableIntValue("FRAMELACE_VSR") == 1};
+    std::unique_ptr<RtxVideoBridge> vsrBridge;
+#endif
     std::atomic<double> scheduledReal{0.0};
     std::atomic<qint64> gap95Us{0}, gapMaxUs{0};
     std::array<qint64, 256> scheduledGaps{};
