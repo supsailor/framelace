@@ -20,12 +20,12 @@ Item {
     Window {
         id: lab
         visible: false
-        title: "Framelace RTX   /   Frame Generation Lab"
+        title: "Framelace RTX   /   Frame Generation Lab  ·  09"
         flags: Qt.Tool | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
         transientParent: Chiaki.window
         color: "#0d1018"
-        width: 468
-        height: Math.max(400, Math.min(690, Screen.desktopAvailableHeight - 80))
+        width: 526
+        height: Math.max(400, Math.min(960, Screen.desktopAvailableHeight - 80))
         minimumWidth: 450
         minimumHeight: 350
         Material.theme: Material.Dark
@@ -154,8 +154,9 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     enabled: lab.stateData.available
-                    Choice { text: "2×   ·   60 FPS"; selected: lab.stateData.multiplier === 2; onClicked: if (!selected) lab.change(7) }
-                    Choice { text: "4×   ·   120 FPS"; selected: lab.stateData.multiplier === 4; onClicked: if (!selected) lab.change(7) }
+                    Choice { text: "2×   ·   60 FPS"; selected: lab.stateData.multiplier === 2; onClicked: if (!selected) lab.change(36) }
+                    Choice { text: "4×   ·   120 FPS"; selected: lab.stateData.multiplier === 4; onClicked: if (!selected) lab.change(37) }
+                    Choice { text: "8× · 240 β"; enabled: lab.stateData.hz >= 239; selected: lab.stateData.multiplier === 8; onClicked: lab.change(38) }
                     Caption { text: "F7"; color: "#8eb6fd"; Layout.leftMargin: 8 }
                 }
                 LineToggle {
@@ -163,6 +164,27 @@ Item {
                     detail: lab.t("Берёт фрагмент исходного кадра при ошибке движения", "Uses the closer source in unreliable regions")
                     keyHint: "F8"; value: lab.stateData.guard; enabled: lab.stateData.available
                     onFlip: lab.change(8)
+                }
+                Caption { text: lab.t("Масштабирование без VSR", "Scaling without VSR") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: !lab.stateData.vsr
+                    Repeater {
+                        model: ["Auto", "Bilinear", "Lanczos", "CNN 16", "FSR"]
+                        delegate: Choice {
+                            required property int index
+                            required property string modelData
+                            text: modelData
+                            selected: lab.stateData.scale === index
+                            onClicked: lab.change(30 + index)
+                        }
+                    }
+                }
+                LineToggle {
+                    name: lab.t("Минимальная задержка", "Low latency")
+                    detail: lab.t("Без буфера FG и сглаживания времени прихода", "Bypass FG buffer and arrival smoothing")
+                    value: lab.stateData.fast
+                    onFlip: lab.change(35)
                 }
                 LineToggle {
                     name: "RTX Video Super Resolution"
@@ -192,10 +214,33 @@ Item {
                             Caption { text: lab.live ? lab.stateData.spatial : "—"; color: "#96befd" }
                         }
                         Rectangle { Layout.fillWidth: true; height: 1; color: "#303b4f" }
+                        Caption {
+                            text: lab.t("Экран ", "Screen ") + lab.stateData.hz + " Hz   ·   " +
+                                (lab.stateData.clockMode === 0 ? "Timer" : "DWM " + lab.stateData.dwm.toFixed(1) + " Hz   ·   " + (lab.stateData.clockMode === 1 ? "Sync" : "Timer / FIFO"))
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Repeater {
+                                model: lab.stateData.history
+                                delegate: Rectangle {
+                                    required property real modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.alignment: Qt.AlignBottom
+                                    Layout.preferredHeight: Math.max(1, Math.min(42, modelData * 1.2))
+                                    color: modelData > 1500 / (30 * lab.stateData.multiplier) ? "#ffac74" : "#86bacf"
+                                }
+                            }
+                            Layout.preferredHeight: 42
+                            spacing: 1
+                        }
                         Repeater {
                             model: [
+                                [lab.t("Отправка / интервал p99", "Present / gap p99"), lab.stateData.present ? lab.stateData.present.toFixed(1) + " FPS   /   " + lab.stateData.tail.toFixed(2) + " ms" : "…"],
+                                [lab.t("Задержка в приложении", "App latency"), lab.stateData.latency ? lab.stateData.latency.toFixed(1) + " ms" : "…"],
+                                [lab.t("Опоздания / пропуски FG / вход", "Late / FG omitted / source gaps"), lab.stateData.late + " / " + lab.stateData.drain + " / " + lab.stateData.loss],
                                 [lab.t("Исходные + созданные", "Source + generated"), lab.stateData.real.toFixed(1) + " + " + lab.stateData.generated.toFixed(1) + " FPS"],
-                                [lab.t("Интервал p95", "Frame interval p95"), lab.stateData.p95.toFixed(2) + " ms"],
+                                [lab.t("Планировщик p95", "Frame interval p95"), lab.stateData.p95.toFixed(2) + " ms"],
                                 [lab.t("GPU на пару кадров", "GPU per pair"), lab.stateData.gpu < 0 ? "—" : lab.stateData.gpu.toFixed(2) + " ms"],
                                 [lab.t("Спорные блоки", "Inconsistent flow"), lab.stateData.bad < 0 ? "—" : lab.stateData.bad.toFixed(1) + "%"],
                                 [lab.t("Пары с высоким риском", "High-risk pairs"), lab.stateData.samples ? lab.stateData.poor + " / " + lab.stateData.samples : "—"]
