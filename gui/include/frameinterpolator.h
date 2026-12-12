@@ -56,6 +56,10 @@ public:
     // and the GPU timers stay (a new instance's timers reported nothing on MoltenVK).
     // Call only while no generated frame is on screen.
     void setQuality(int q);
+    enum class Mode { Original, Compute, Enhanced };
+    bool hasEngine() const { return engine_ready; }
+    void configure(Mode mode, bool protect, int mids);
+    void setDiagnostics(bool on) { diagnostics = on; }
 
     // Counters for logging / stats.
     uint64_t producedFrames() const { return produced; }
@@ -165,6 +169,8 @@ private:
     // Compute optical flow (compute_flow == true): luma/flow_* above are plain
     // libplacebo textures (Image::tex only), flow in pixels*32 like the engine.
     bool compute_flow = false;
+    bool engine_ready = false, enhance_edges = false, protect_edges = false;
+    bool diagnostics = false;
     int num_levels = 0;                        // pyramid levels below full size
     pl_tex pyr[2][kMaxLevels + 1] = {};        // [slot][level], level 0 unused (= luma)
     pl_tex lflow[2][kMaxLevels + 1] = {};      // [dir][level] coarse flow, level 0 unused

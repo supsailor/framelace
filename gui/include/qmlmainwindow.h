@@ -65,6 +65,7 @@ class FgTickThread;
 class QmlMainWindow : public QWindow
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap labStatus READ labStatus NOTIFY frameGenStatsChanged)
     Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY hasVideoChanged)
     Q_PROPERTY(int droppedFrames READ droppedFrames NOTIFY droppedFramesChanged)
     Q_PROPERTY(bool keepVideo READ keepVideo WRITE setKeepVideo NOTIFY keepVideoChanged)
@@ -175,6 +176,9 @@ public:
     VideoPreset videoPreset() const;
     void setVideoPreset(VideoPreset mode);
 
+    QVariantMap labStatus() const;
+    Q_INVOKABLE void labAction(int key);
+    Q_INVOKABLE void setLabVisible(bool visible) { labVisible.store(visible); }
     Q_INVOKABLE void grabInput();
     Q_INVOKABLE void releaseInput();
     Q_INVOKABLE void requestOverlayUpdate();
@@ -206,6 +210,7 @@ signals:
     void zoomFactorChanged();
     void videoPresetChanged();
     void menuRequested();
+    void labRequested();
     void directStreamChanged();
     void queueDepthAverageChanged();
     void pendingFrameAgeChanged();
@@ -339,6 +344,12 @@ private:
     // deadline the mid frame (shown real frame -> this frame) is displayed,
     // half an interval later the frame itself.
     FrameInterpolator *frame_interp = nullptr;
+    // Bits 0-1: mode, 2: local protection, 3: 4x. One coherent render-thread request.
+    std::atomic<int> labRequest{0}, labApplied{-1};
+    std::atomic<bool> labVisible{false};
+    bool labOFA = false;
+    std::atomic<int> labGpuUs{-1}, labBad{-1}, labPoor{-1}, labSamples{0}, labQuality{0};
+    void applyLabMode();
     // slot_us: vblank the mid frame is shown at (VSync pacing; 0 = timer pacing);
     // gap: the frame came too late for the slot after the previous frame.
     struct FgQueued { struct pl_frame frame; qint64 due_us; qint64 in_us; qint64 slot_us; bool gap; };
