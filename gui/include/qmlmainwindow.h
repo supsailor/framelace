@@ -148,6 +148,10 @@ public:
         case 1: return QStringLiteral("FSR");
         case 2: return QStringLiteral("FSRCNNX 8");
         case 3: return QStringLiteral("FSRCNNX 16");
+        case 9: return QStringLiteral("NIS · SDR");
+        case 10: return QStringLiteral("1:1");
+        case 11: return QStringLiteral("NIS fallback");
+        case 12: return QStringLiteral("1:1 bypass");
         case 7: return QStringLiteral("Lanczos");
         case 8: return QStringLiteral("Bilinear");
         case 4: return QStringLiteral("VSR · VP OK");
@@ -347,6 +351,9 @@ private:
     // half an interval later the frame itself.
     FrameInterpolator *frame_interp = nullptr;
     // Bits 0-1: mode, 2: local protection, 3: 4x. One coherent render-thread request.
+    QString labScan = QStringLiteral("—");
+    bool labScanning = false;
+    std::atomic<int> labHandoffMax{0}, labPendingDrops{0}, labDecoderDrops{0};
     std::atomic<int> labScale{0}, labHz{0}, labClock{0}, labPeriod{0}, labPresent{0}, labTail{0};
     std::atomic<int> labLate{0}, labDrain{0}, labLoss{0}, labLatency{0};
     std::atomic<bool> labFast{false};
@@ -643,6 +650,8 @@ private:
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
     pl_options renderparams_opts = {};
     bool renderparams_changed = false;
+    const struct pl_hook *nisHook = nullptr;
+    bool nisTried = false;
     const struct pl_hook *fsr_hook = nullptr;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;
     const struct pl_hook *fsrcnnx_hook_16 = nullptr;
