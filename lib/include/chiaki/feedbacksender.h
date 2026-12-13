@@ -15,6 +15,8 @@
 extern "C" {
 #endif
 
+typedef void (*ChiakiFeedbackTiming)(uint64_t queued_us, uint64_t begin_us, uint64_t end_us);
+
 typedef struct chiaki_feedback_sender_t
 {
 	ChiakiLog *log;
@@ -48,7 +50,12 @@ typedef struct chiaki_feedback_sender_t
 	bool history_dirty;
 	ChiakiMutex state_mutex;
 	ChiakiCond state_cond;
+	ChiakiFeedbackTiming timing;
+	uint64_t state_queued_us;
+	uint64_t history_queued_us[CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE];
 } ChiakiFeedbackSender;
+
+CHIAKI_EXPORT void chiaki_feedback_sender_set_timing(ChiakiFeedbackSender *sender, ChiakiFeedbackTiming timing);
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_init(ChiakiFeedbackSender *feedback_sender, ChiakiTakion *takion);
 CHIAKI_EXPORT void chiaki_feedback_sender_fini(ChiakiFeedbackSender *feedback_sender);
