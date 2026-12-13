@@ -1,8 +1,43 @@
-name: Lab 13.1 package location
-on: workflow_dispatch
-permissions: {}
+name: Lab update and UI tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [lab13-optimization]
+    paths:
+      - '.github/workflows/lab13-package.yml'
+      - 'scripts/lab-update-tests/**'
+      - 'gui/src/updater.cpp'
+      - 'gui/include/updater.h'
+      - 'gui/src/qml/**'
+permissions:
+  contents: read
 jobs:
-  info:
-    runs-on: ubuntu-latest
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
     steps:
-      - run: echo "Run build-windows-x86.yml to build and verify the installer from the same commit."
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.2'
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Parse Lab UI
+        shell: pwsh
+        run: |
+          foreach ($file in 'Main.qml','SettingsDialog.qml','MainView.qml') {
+            qmlformat "gui/src/qml/$file" | Out-Null
+            if ($LASTEXITCODE) { throw "Invalid QML in $file" }
+          }
+      - name: Test release selection and failure paths without a live endpoint
+        shell: pwsh
+        run: |
+          cmake -S scripts/lab-update-tests -B check -G Ninja -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE) { throw 'Configure failed' }
+          cmake --build check
+          if ($LASTEXITCODE) { throw 'Compile failed' }
+          ./check/lab-update-tests.exe
+          if ($LASTEXITCODE) { throw 'Tests failed' }
