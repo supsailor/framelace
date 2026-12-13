@@ -15,13 +15,18 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUuid>
 #include <QVersionNumber>
 
 #ifndef FRAMELACE_VERSION
 #define FRAMELACE_VERSION "0.0.0"
 #endif
 
+#ifdef Q_OS_WIN
+static const char *kLatestReleaseUrl = "https://api.github.com/repos/supsailor/framelace-rtx/releases?per_page=50";
+#else
 static const char *kLatestReleaseUrl = "https://api.github.com/repos/supsailor/framelace-rtx/releases/latest";
+#endif
 
 static QVersionNumber versionFromTag(const QString &tag)
 {
@@ -54,7 +59,7 @@ Updater::Updater(QObject *parent)
         auto *again = new QTimer(this);
         again->setInterval(6 * 60 * 60 * 1000);
         connect(again, &QTimer::timeout, this, [this]() {
-            if (state_ == QStringLiteral("idle"))
+            if (state_ == QStringLiteral("idle") || state_ == "current" || state_ == "error")
                 check();
         });
         again->start();
@@ -91,6 +96,10 @@ void Updater::check()
 {
     if (state_ == QStringLiteral("checking") || state_ == QStringLiteral("downloading") || state_ == QStringLiteral("installing"))
         return;
+    if (sessionActive && sessionActive()) return;
+    latest_version.clear();
+    asset_url.clear();
+    error_string.clear();
     setState(QStringLiteral("checking"));
     QNetworkRequest req{QUrl(QString::fromLatin1(kLatestReleaseUrl))};
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Framelace-Updater"));
@@ -105,11 +114,43 @@ void Updater::onReleaseReply(QNetworkReply *reply)
 {
     reply->deleteLater();
     if (reply->error() != QNetworkReply::NoError) {
-        // Offline or rate limited: stay quiet, try again later. Keep an update
-        // that was already found on screen.
-        setState(latest_version.isEmpty() ? QStringLiteral("idle") : QStringLiteral("available"));
+        fail(tr("Could not check for updates: %1").arg(reply->errorString()));
         return;
     }
+#ifdef Q_OS_WIN
+    const auto doc = QJsonDocument::fromJson(reply->readAll());
+    if (!doc.isArray()) { fail(tr("Invalid release list")); return; }
+    QVersionNumber best = QVersionNumber::fromString(currentVersion());
+    static const QRegularExpression tagPattern(QStringLiteral("^lab-v([1-9][0-9]{0,3}\\.[0-9]{1,4}\\.[0-9]{1,4})$"));
+    static const QRegularExpression digestPattern(QStringLiteral("^sha256:[a-f0-9]{64}$"));
+    for (const auto &entry : doc.array()) {
+        const auto release = entry.toObject();
+        if (release.value("draft").toBool()) continue;
+        const auto tag = release.value("tag_name").toString();
+        const auto match = tagPattern.match(tag);
+        if (!match.hasMatch()) continue;
+        const auto version = QVersionNumber::fromString(match.captured(1));
+        if (QVersionNumber::compare(version,best) <= 0) continue;
+        const auto name = QStringLiteral("Framelace-RTX-Lab-%1-Windows-x64-setup.exe").arg(version.toString());
+        const auto expected = QStringLiteral("https://github.com/supsailor/framelace-rtx/releases/download/") + tag + "/" + name;
+        for (const auto &item : release.value("assets").toArray()) {
+            const auto asset = item.toObject();
+            const auto digest = asset.value("digest").toString();
+            if (asset.value("name").toString() != name || asset.value("browser_download_url").toString() != expected
+                || !digestPattern.match(digest).hasMatch()) continue;
+            best = version;
+            asset_name = name;
+            asset_url = QUrl(expected);
+            asset_sha256 = digest.mid(7).toLatin1();
+            latest_version = best.toString();
+            summary_ = summaryFromNotes(release.value("body").toString()).left(120);
+            if (summary_.isEmpty()) summary_ = tr("Lab preview · Restart required");
+            break;
+        }
+    }
+    progress_ = 0.0;
+    setState(latest_version.isEmpty() ? QStringLiteral("current") : QStringLiteral("available"));
+#else
     const QJsonObject rel = QJsonDocument::fromJson(reply->readAll()).object();
     const QString tag = rel.value(QStringLiteral("tag_name")).toString();
     const QVersionNumber latest = versionFromTag(tag);
@@ -151,6 +192,7 @@ void Updater::onReleaseReply(QNetworkReply *reply)
     error_string.clear();
     progress_ = 0.0;
     setState(QStringLiteral("available"));
+#endif
 }
 
 void Updater::dismiss()
@@ -163,13 +205,13 @@ void Updater::install()
 {
     if (state_ != QStringLiteral("available") && state_ != QStringLiteral("error"))
         return;
-    if (!asset_url.isValid())
+    if ((sessionActive && sessionActive()) || !asset_url.isValid())
         return;
 
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/framelace-update");
-    QDir().mkpath(dir);
-    download_file.setFileName(dir + QStringLiteral("/") + QFileInfo(asset_name).fileName());
-    if (!download_file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (!QDir().mkpath(dir)) { fail(tr("Update folder unavailable")); return; }
+    download_file.setFileName(dir + QStringLiteral("/") + QUuid::createUuid().toString(QUuid::WithoutBraces) + "-" + QFileInfo(asset_name).fileName());
+    if (!download_file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         fail(tr("Could not save the update"));
         return;
     }
@@ -181,11 +223,12 @@ void Updater::install()
     QNetworkRequest req(asset_url);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Framelace-Updater"));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setTransferTimeout(60000);
     download = net->get(req);
     connect(download, &QNetworkReply::readyRead, this, [this]() {
         const QByteArray chunk = download->readAll();
         hash.addData(chunk);
-        download_file.write(chunk);
+        if (download_file.write(chunk) != chunk.size()) download->abort();
     });
     connect(download, &QNetworkReply::downloadProgress, this, [this](qint64 got, qint64 total) {
         if (total > 0) {
@@ -203,7 +246,7 @@ void Updater::onDownloadFinished()
     reply->deleteLater();
     const QByteArray rest = reply->readAll();
     hash.addData(rest);
-    download_file.write(rest);
+    const bool saved = download_file.write(rest) == rest.size() && download_file.flush();
     download_file.close();
 
     if (reply->error() != QNetworkReply::NoError) {
@@ -211,7 +254,17 @@ void Updater::onDownloadFinished()
         fail(tr("Download failed: %1").arg(reply->errorString()));
         return;
     }
-    if (hash.result().toHex() != asset_sha256) {
+    if (sessionActive && sessionActive()) {
+        download_file.remove();
+        setState(QStringLiteral("available"));
+        return;
+    }
+    QFile persisted(download_file.fileName());
+    QCryptographicHash disk(QCryptographicHash::Sha256);
+    const bool verified = saved && persisted.open(QIODevice::ReadOnly) && disk.addData(&persisted)
+        && disk.result().toHex() == asset_sha256;
+    persisted.close();
+    if (!verified || hash.result().toHex() != asset_sha256) {
         download_file.remove();
         fail(tr("The download did not match its checksum, so it was not installed"));
         return;
@@ -270,7 +323,7 @@ open "$APP"
 #elif defined(Q_OS_WIN)
     // The installer replaces this install and reopens the app (see scripts/framelace.iss).
     const bool ok = QProcess::startDetached(file,
-        { QStringLiteral("/SILENT"), QStringLiteral("/SUPPRESSMSGBOXES"), QStringLiteral("/NORESTART"), QStringLiteral("/SP-") });
+        { QStringLiteral("/VERYSILENT"), QStringLiteral("/REOPEN=1"), QStringLiteral("/DIR=") + QDir::toNativeSeparators(QCoreApplication::applicationDirPath()), QStringLiteral("/SUPPRESSMSGBOXES"), QStringLiteral("/NORESTART"), QStringLiteral("/SP-") });
     if (!ok)
         fail(tr("Could not start the installer"));
     return ok;

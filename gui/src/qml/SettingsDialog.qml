@@ -3326,8 +3326,26 @@ DialogView {
                     }
 
                     C.Button {
+                        id: labUpdates
+                        visible: Qt.platform.os === "windows"
+                        readonly property string phase: Chiaki.updater.state
+                        readonly property bool ru: Qt.locale().name.indexOf("ru") === 0
+                        enabled: !Chiaki.session && !["checking","downloading","installing"].includes(phase)
+                        text: Chiaki.session ? (ru ? "Обновление после игры" : "Update after playing")
+                            : phase === "checking" ? (ru ? "Проверка…" : "Checking…")
+                            : phase === "current" ? (ru ? "Новых версий нет · Проверить снова" : "Up to date · Check again")
+                            : phase === "available" ? (ru ? "Обновить и перезапустить · " : "Update and restart · ") + Chiaki.updater.latestVersion
+                            : phase === "downloading" ? Math.round(100 * Chiaki.updater.progress) + "%"
+                            : phase === "installing" ? (ru ? "Установка…" : "Installing…")
+                            : phase === "error" ? (ru ? "Ошибка · Повторить проверку" : "Error · Retry check")
+                            : (ru ? "Проверить обновления Lab" : "Check Lab updates")
+                        onClicked: phase === "available" ? Chiaki.updater.install() : Chiaki.updater.check()
+                        Material.roundedScale: Material.SmallScale
+                    }
+
+                    C.Button {
                         id: aboutButton
-                        text: qsTr("About %1-ng").arg(Qt.application.name)
+                        text: qsTr("About Framelace RTX · Lab 13.1 Alpha")
                         onClicked: aboutDialog.open()
                         Material.roundedScale: Material.SmallScale
                     }
@@ -3388,7 +3406,7 @@ DialogView {
             parent: Overlay.overlay
             x: Math.round((root.width - width) / 2)
             y: Math.round((root.height - height) / 2)
-            title: qsTr("About %1-ng").arg(Qt.application.name)
+            title: qsTr("About Framelace RTX · Lab 13.1 Alpha")
             modal: true
             standardButtons: Dialog.Ok
             Material.roundedScale: Material.MediumScale
@@ -3411,7 +3429,7 @@ DialogView {
                     Layout.preferredWidth: 400
                     verticalAlignment: Text.AlignTop
                     wrapMode: Text.Wrap
-                    text: "<h1>Framelace</h1> version %1
+                    text: "<h1>Framelace RTX</h1> Lab 13.1 Alpha · %1
                         <h2>Fork of chiaki-ng</h2> by Street Pea
                         <h2>Fork of Chiaki</h2> by Florian Markl at version 2.1.1
 

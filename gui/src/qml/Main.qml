@@ -20,7 +20,7 @@ Item {
     Window {
         id: lab
         visible: false
-        title: "Framelace RTX   /   Frame Generation Lab  ·  13 Alpha"
+        title: "Framelace RTX   /   Frame Generation Lab  ·  13.1 Alpha"
         flags: Qt.Tool | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
         transientParent: Chiaki.window
         color: "#0d1018"
@@ -127,7 +127,7 @@ Item {
                 spacing: 9
                 RowLayout {
                     Layout.fillWidth: true
-                    Caption { text: "FRAME GENERATION LAB 13 ALPHA"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
+                    Caption { text: "FRAME GENERATION LAB 13.1 ALPHA"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
                     Caption { text: lab.live ? "●  LIVE" : "●  STANDBY"; color: lab.live ? "#82e0bc" : "#98a5bc" }
                 }
                 Caption {
@@ -196,6 +196,24 @@ Item {
                     detail: lab.t("SDR · статус драйвера в NVIDIA App → Видео", "SDR · check driver status in NVIDIA App → Video")
                     keyHint: "F9"; value: lab.stateData.vsr
                     onFlip: lab.change(9)
+                }
+                Caption {
+                    visible: lab.stateData.vsr
+                    text: lab.t("Чёткость после VSR · SDR", "Detail after VSR · SDR")
+                }
+                RowLayout {
+                    visible: lab.stateData.vsr
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: [lab.t("Исходная", "Original"), lab.t("Чёткая", "Detail"), lab.t("Максимум", "Detail+")]
+                        delegate: Choice {
+                            required property int index
+                            required property string modelData
+                            text: modelData
+                            selected: lab.stateData.detailLevel === index
+                            onClicked: lab.change(51 + index)
+                        }
+                    }
                 }
                 LineToggle {
                     name: lab.t("Статистика поверх игры", "Performance overlay")

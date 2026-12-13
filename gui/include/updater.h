@@ -10,6 +10,7 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QObject>
+#include <functional>
 #include <QString>
 #include <QUrl>
 
@@ -39,6 +40,7 @@ public:
     QString errorString() const { return error_string; }
     bool supported() const;
 
+    std::function<bool()> sessionActive;
     Q_INVOKABLE void check();
     Q_INVOKABLE void install();
     Q_INVOKABLE void dismiss();

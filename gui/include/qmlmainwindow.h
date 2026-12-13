@@ -155,6 +155,9 @@ public:
         case 12: return QStringLiteral("1:1 bypass");
         case 7: return QStringLiteral("Lanczos");
         case 8: return QStringLiteral("Bilinear");
+        case 13: return QStringLiteral("VSR · Detail");
+        case 14: return QStringLiteral("VSR · Detail+");
+        case 15: return QStringLiteral("FSRCNNX 16 · fallback");
         case 4: return QStringLiteral("VSR · VP OK");
         case 5: return QStringLiteral("VSR fallback");
         case 6: return QStringLiteral("VSR bypass");
@@ -655,6 +658,9 @@ private:
     pl_options renderparams_opts = {};
     bool renderparams_changed = false;
     const struct pl_hook *nisHook = nullptr;
+    std::atomic<int> vsrDetail{1};
+    const struct pl_hook *detailHooks[2] = {};
+    bool detailTried[2] = {};
     bool nisTried = false;
     const struct pl_hook *fsr_hook = nullptr;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;

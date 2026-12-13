@@ -309,7 +309,7 @@ Pane {
                         Layout.fillWidth: true
                         spacing: 0
                         Text {
-                            text: updateBanner.st === "error" ? qsTr("Update not installed")
+                            text: updateBanner.st === "error" ? qsTr("Update unavailable")
                                 : updateBanner.st === "downloading" ? qsTr("Downloading Framelace %1").arg(Chiaki.updater.latestVersion)
                                 : updateBanner.st === "installing" ? qsTr("Installing, Framelace reopens in a moment")
                                 : qsTr("Framelace %1 is ready").arg(Chiaki.updater.latestVersion)
@@ -326,6 +326,7 @@ Pane {
                                 : updateBanner.st === "downloading" ? Math.round(Chiaki.updater.progress * 100) + "%"
                                 : updateBanner.st === "installing" ? ""
                                 : Chiaki.updater.summary
+                            textFormat: Text.PlainText
                             font.family: updateBanner.st === "downloading" ? consolePane.mono : consolePane.sans
                             font.pixelSize: 13
                             color: consolePane.textSecondary
@@ -335,8 +336,9 @@ Pane {
                         visible: updateBanner.st === "available" || updateBanner.st === "error"
                         kind: "primary"
                         implicitHeight: 36
-                        text: updateBanner.st === "error" ? qsTr("Try again") : qsTr("Update")
-                        onClicked: Chiaki.updater.install()
+                        text: updateBanner.st === "error" ? qsTr("Try again") : qsTr("Update and restart")
+                        enabled: !Chiaki.session
+                        onClicked: updateBanner.st === "error" ? Chiaki.updater.check() : Chiaki.updater.install()
                     }
                 }
 
@@ -359,7 +361,10 @@ Pane {
                     Layout.fillWidth: true
                     spacing: 4
                     Text {
-                        text: qsTr("Consoles")
+                        text: qsTr("Consoles") + "  ·  Lab 13.1 Alpha"
+                        fontSizeMode: Text.HorizontalFit
+                        Layout.fillWidth: true
+                        minimumPixelSize: 15
                         font.family: consolePane.sans
                         font.pixelSize: 32
                         font.weight: Font.Medium

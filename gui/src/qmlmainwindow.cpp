@@ -2960,6 +2960,10 @@ QmlMainWindow::~QmlMainWindow()
     // User shader hooks hold a reference to the GPU (their descriptors destroy
     // buffers/textures via p->gpu), so they must be released before the GPU is.
     pl_mpv_user_shader_destroy(&nisHook);
+    for (int i = 0; i < 2; ++i) {
+        pl_mpv_user_shader_destroy(&detailHooks[i]);
+        detailTried[i] = false;
+    }
     nisTried = false;
     pl_mpv_user_shader_destroy(&fsr_hook);
     pl_mpv_user_shader_destroy(&fsrcnnx_hook_8);
@@ -5633,6 +5637,7 @@ renderer_backend_ready:
         if ((flags & 3) == 3) flags &= ~3;
         if (!labOFA && !(flags & 3)) flags |= 1;
         labRequest.store(flags | (settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
+        vsrDetail.store(qBound(0, prefs.value("FrameLab/vsrDetail", 1).toInt(), 2));
         if (!qEnvironmentVariableIsSet("FRAMELACE_VSR"))
             vsrRequested.store(prefs.value("FrameLab/vsr", false).toBool());
         connect(backend->qmlSettings(), &QmlSettings::frameGenMultiplierChanged, this, [this]() {
@@ -7936,7 +7941,7 @@ QVariantMap QmlMainWindow::labStatus() const
         {"history", history}, {"present", labPresent.load()/100.0}, {"tail", labTail.load()/1000.0},
         {"late", labLate.load()}, {"drain", labDrain.load()}, {"loss", labLoss.load()},
         {"fast", labFast.load()}, {"latency", labLatency.load()/1000.0},
-        {"vsr", vsr}, {"spatial", spatialFilterName()}, {"requested", name(flags)},
+        {"detailLevel", vsrDetail.load()}, {"vsr", vsr}, {"spatial", spatialFilterName()}, {"requested", name(flags)},
         {"pending", frame_interp && current != flags},
         {"active", name(shown) + (shown & 16 ? QStringLiteral(" 8x") : shown & 8 ? QStringLiteral(" 4x") : QStringLiteral(" 2x"))
                   + (shown & 4 ? QStringLiteral(" +") : QString())},
@@ -8017,6 +8022,9 @@ void QmlMainWindow::labAction(int key)
     } else if (key == 35) {
         labFast.store(!labFast.load());
         qCInfo(chiakiGui) << "[FrameLab] low latency" << labFast.load();
+    } else if (key >= 51 && key <= 53) {
+        vsrDetail.store(key - 51);
+        QSettings().setValue("FrameLab/vsrDetail", key - 51);
     } else if (key == 9) {
         const bool enabled = !vsrRequested.load();
         vsrRequested.store(enabled);
@@ -8784,7 +8792,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         labTail.store(qRound(gap_p99 * 1000.0));
         labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lab=13 pacing13=" << lab13_pacing << " jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
+             << " lab=13.1 pacing13=" << lab13_pacing << " jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
              << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
              << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
@@ -10106,7 +10114,7 @@ void QmlMainWindow::render()
         }
     }
     bool nisActive = false;
-    if (scale == 5 && hint_frame && !pl_color_space_is_hdr(&hint_frame->color) && !pl_color_space_is_hdr(&target_frame.color) &&
+    if (!labStatusVsr && scale == 5 && hint_frame && !pl_color_space_is_hdr(&hint_frame->color) && !pl_color_space_is_hdr(&target_frame.color) &&
         fabsf(pl_rect_w(target_frame.crop)) > fabsf(pl_rect_w(hint_frame->crop)) &&
         fabsf(pl_rect_h(target_frame.crop)) > fabsf(pl_rect_h(hint_frame->crop))) {
         if (!nisTried) {
@@ -10149,8 +10157,48 @@ void QmlMainWindow::render()
                     presentation = &vsrOutput;
                     fsrcnnx_hook = nullptr;
                     filterId = 4;
+                    const int level = vsrDetail.load();
+                    if (level > 0) {
+                        const int idx = level - 1;
+                        if (!detailTried[idx]) {
+                            detailTried[idx] = true;
+                            // One output-resolution SDR pass. Limit luma to the
+                            // local range and attenuate noise and high contrast edges.
+                            QByteArray shader = R"GLSL(//!HOOK MAIN
+//!BIND HOOKED
+//!DESC Framelace VSR local detail
+float flY(vec4 v) { return dot(v.rgb, vec3(0.2126,0.7152,0.0722)); }
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    float y = flY(c);
+    float a = flY(HOOKED_texOff(vec2(-1.0,0.0)));
+    float b = flY(HOOKED_texOff(vec2(1.0,0.0)));
+    float d = flY(HOOKED_texOff(vec2(0.0,-1.0)));
+    float e = flY(HOOKED_texOff(vec2(0.0,1.0)));
+    float lo = min(y,min(min(a,b),min(d,e)));
+    float hi = max(y,max(max(a,b),max(d,e)));
+    float span = hi-lo;
+    float gain = FL_GAIN * smoothstep(0.012,0.06,span)
+               * (1.0-0.8*smoothstep(0.20,0.65,span));
+    float diff = gain * (y-0.25*(a+b+d+e));
+    float delta = clamp(diff,max(lo-y,-0.055),min(hi-y,0.055));
+    return vec4(clamp(c.rgb+vec3(delta),0.0,1.0),c.a);
+}
+)GLSL";
+                            shader.replace("FL_GAIN", idx ? "1.25" : "0.75");
+                            detailHooks[idx] = pl_mpv_user_shader_parse(placeboGpu(), shader.constData(), shader.size());
+                            qCInfo(chiakiGui) << "[Lab13.1] detail" << level << "parsed" << bool(detailHooks[idx]);
+                        }
+                        if (detailHooks[idx]) {
+                            fsrcnnx_hook = detailHooks[idx];
+                            filterId = 13 + idx;
+                        }
+                    }
                 } else {
-                    filterId = 5;
+                    if (fsrcnnx_hook_16) {
+                        fsrcnnx_hook = fsrcnnx_hook_16;
+                        filterId = 15;
+                    } else filterId = 5;
                 }
             }
         }
@@ -10163,7 +10211,7 @@ void QmlMainWindow::render()
     if (fsrcnnx_hook) {
         params.hooks = active_hooks;
         params.num_hooks = 1;
-        if (scale == 0) switch (video_preset) {
+        if (scale == 0 && filterId < 13) switch (video_preset) {
         case VideoPreset::HighQualitySpatial:
             if (fsrcnnx_hook == fsr_hook)
                 qCDebug(chiakiGui) << "Activating spatial upscaler: FSR (small upscale fallback)";
@@ -10239,6 +10287,14 @@ void QmlMainWindow::render()
             : pl_render_image_mix(placebo_renderer, &frame_mix, &target_frame, &params);
     };
     bool labRendered = renderLabFrame();
+    if (!labRendered && (filterId == 13 || filterId == 14)) {
+        params.num_hooks = 0;
+        params.hooks = nullptr;
+        pl_mpv_user_shader_destroy(&detailHooks[filterId - 13]);
+        spatialFilter.store(4);
+        qCWarning(chiakiGui) << "[Lab13.1] detail disabled after shader failure";
+        labRendered = renderLabFrame();
+    }
     if (!labRendered && nisActive && filterId == 9) {
         params.num_hooks = 0;
         params.hooks = nullptr;
