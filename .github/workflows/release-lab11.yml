@@ -304,7 +304,7 @@ jobs:
           retention-days: 14
 
   draft:
-    if: always() && needs.build-mac_arm64_github.result == 'success' && (github.event_name == 'push' || needs.build-win_x64.result == 'success') && github.repository == 'supsailor/framelace' && github.ref == 'refs/heads/release-lab11'
+    if: always() && needs.build-mac_arm64_github.result == 'success' && (github.event_name == 'push' || needs.build-win_x64.result == 'success') && github.repository == 'supsailor/framelace-rtx' && github.ref == 'refs/heads/release-lab11'
     needs: [build-win_x64, build-mac_arm64_github]
     runs-on: ubuntu-latest
     permissions:
