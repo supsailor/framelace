@@ -4,7 +4,7 @@
 
 Play a 30 fps PS5 game on your PC or Mac with smoother camera motion. Framelace estimates motion between incoming frames and draws intermediate views locally. **2× targets 60 fps. On a high-refresh Windows display, 4× targets 120 fps.** Your PS5 still runs the game at its original frame rate.
 
-[**Download for Windows x64**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-Windows-x64.zip)  ·  [**Download for macOS Apple Silicon**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-macOS-arm64.dmg)  ·  [SHA-256](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/SHA256SUMS.txt)
+[**Download for Windows x64**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-Windows-x64-setup.exe)  ·  [**Download for macOS Apple Silicon**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-macOS-arm64.dmg)  ·  [SHA-256](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/SHA256SUMS.txt)
 
 [Release notes](https://github.com/supsailor/framelace/releases/tag/v1.7.11-lab11) · [Русская инструкция](#быстрый-старт) · [Report a problem](https://github.com/supsailor/framelace/issues)
 
@@ -12,10 +12,10 @@ Play a 30 fps PS5 game on your PC or Mac with smoother camera motion. Framelace 
 
 | Platform | Start here | Package |
 | --- | --- | --- |
-| Windows x64 with NVIDIA RTX | Vulkan, Direct Mapping, Enhanced, contour protection. Use 4× at 120 Hz or 2× at 60 Hz. | Extract the whole ZIP, then open `Framelace-RTX/framelace.exe`. Unsigned. |
+| Windows x64 with NVIDIA RTX | Vulkan, Direct Mapping, Enhanced, contour protection. Use 4× at 120 Hz or 2× at 60 Hz. | Run the installer. Choose a folder and optional desktop shortcut. Unsigned. |
 | macOS on Apple Silicon | Start with 2× and Balanced. Motion estimation uses compute shaders through MoltenVK. | Drag Framelace from the DMG to Applications. Ad-hoc signed, without Apple notarization. |
 
-This preview updates manually. Windows or macOS may block the first launch. Verify the download against the linked SHA-256 file before opening. Keep your previous build. Intel Macs and Windows ARM are outside this release.
+The in-app updater checks this fork for stable releases and verifies the download digest. Install subsequent previews manually. Windows or macOS may block the first launch. Verify the download against the linked SHA-256 file before opening. Keep your previous build. Intel Macs and Windows ARM are outside this release.
 
 ## From console to first stream
 
@@ -56,7 +56,7 @@ When reporting an issue, include the build, OS, GPU, refresh rate, source resolu
 
 ## Быстрый старт
 
-Скачайте архив Windows или DMG для Mac с Apple Silicon по ссылкам в начале страницы. Включите Remote Play на PS5 и зарегистрируйте консоль. В **Settings → Stream → PS5 → Local** выберите **1080p** и сдвиньте битрейт до упора влево, пока не появится **Auto**. Переподключитесь к консоли.
+Скачайте установщик Windows или DMG для Mac с Apple Silicon по ссылкам в начале страницы. Включите Remote Play на PS5 и зарегистрируйте консоль. В **Settings → Stream → PS5 → Local** выберите **1080p** и сдвиньте битрейт до упора влево, пока не появится **Auto**. Переподключитесь к консоли.
 
 Для монитора 60 Гц начните с 2×. На Windows с RTX и экраном 120 Гц попробуйте Enhanced 4×. Панель открывается по F10. Если после смены настроек картинка стала мутной, проверьте разрешение входящего потока.
 
