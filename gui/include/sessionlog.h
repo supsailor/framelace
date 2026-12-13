@@ -9,6 +9,8 @@
 #include <QDir>
 #include <QMutex>
 #include <QAtomicInteger>
+#include <memory>
+class Lab121Recorder;
 
 class QFile;
 class StreamSession;
@@ -24,6 +26,7 @@ class SessionLog
 		QMutex file_mutex;
 		QAtomicInteger<bool> shutdown;
 		bool sanitize;
+		std::unique_ptr<Lab121Recorder> recorder;
 
 		void Log(ChiakiLogLevel level, const char *msg);
 
