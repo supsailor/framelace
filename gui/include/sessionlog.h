@@ -35,6 +35,7 @@ class SessionLog
 		~SessionLog();
 
 		ChiakiLog *GetChiakiLog()	{ return &log; }
+		void SetHistoryProfile(const QString &key);
 		void PrepareShutdown();
 };
 
