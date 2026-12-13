@@ -127,7 +127,7 @@ Item {
                 spacing: 9
                 RowLayout {
                     Layout.fillWidth: true
-                    Caption { text: "FRAME GENERATION LAB"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
+                    Caption { text: "FRAME GENERATION LAB 11"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
                     Caption { text: lab.live ? "●  LIVE" : "●  STANDBY"; color: lab.live ? "#82e0bc" : "#98a5bc" }
                 }
                 Caption {
