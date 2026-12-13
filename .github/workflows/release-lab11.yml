@@ -292,7 +292,7 @@ jobs:
           codesign --force --entitlements gui/entitlements.xml --deep --sign - Framelace.dmg
 
           codesign --verify --deep --strict Framelace.app
-          lipo -verify_arch arm64 Framelace.app/Contents/MacOS/framelace
+          lipo Framelace.app/Contents/MacOS/framelace -verify_arch arm64
           test -s Framelace.app/Contents/Resources/framelace.icns
           hdiutil verify Framelace.dmg
           mv Framelace.dmg Framelace-Lab11-macOS-arm64.dmg
