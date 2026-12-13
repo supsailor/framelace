@@ -1,0 +1,56 @@
+name: Verify Lab 13.1 Windows installer
+on:
+  push:
+    branches: [lab13-optimization]
+    paths: ['.github/workflows/lab131-repack.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: 403a6563f70816d8b24432964f58c35be34d67c5
+      - uses: actions/download-artifact@v7
+        with:
+          name: Framelace-RTX-Windows-x64
+          path: Framelace-RTX
+          github-token: ${{ github.token }}
+          run-id: 49174706473
+      - name: Check original EXE and stage FFmpeg license
+        shell: pwsh
+        run: |
+          if ((Get-FileHash Framelace-RTX/framelace.exe).Hash -ne 'C640652480F6BFBD42B0C558CA8F4F709DFD5F32D97A27C0AA0B1B70DE823B66') { throw 'Unexpected build' }
+          Invoke-WebRequest 'https://github.com/streetpea/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip' -OutFile media.zip
+          Expand-Archive media.zip -DestinationPath media
+          New-Item deps -ItemType Directory -Force | Out-Null
+          Copy-Item media/ffmpeg-n9.0-latest-win64-gpl-shared-9.0/LICENSE.txt deps/LICENSE.txt
+      - name: Build and verify isolated per-user installer
+        shell: pwsh
+        run: |
+          $expected = (Get-FileHash Framelace-RTX/framelace.exe).Hash
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress --version=6.4.3 }
+          & $iscc scripts/lab13.iss
+          if ($LASTEXITCODE) { throw 'ISCC failed' }
+          $exe = (Get-Item Framelace-RTX-Lab-13.1.0-Windows-x64-setup.exe).FullName
+          $dest = Join-Path $env:RUNNER_TEMP Lab13Check
+          $p = Start-Process $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$dest") -Wait -PassThru
+          if ($p.ExitCode -or (Get-FileHash "$dest/framelace.exe").Hash -ne $expected) { throw "Installation check failed: exit=$($p.ExitCode) expected=$expected" }
+          $p = Start-Process $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$dest") -Wait -PassThru
+          if ($p.ExitCode -or (Get-FileHash "$dest/framelace.exe").Hash -ne $expected) { throw 'In-place verification failed' }
+          $p = Start-Process "$dest/unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -Wait -PassThru
+          if ($p.ExitCode -or (Test-Path "$dest/framelace.exe")) { throw 'Uninstall check failed' }
+          Get-FileHash $exe
+          (Get-FileHash $exe).Hash | Set-Content "$exe.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Framelace-RTX-Lab-13.1.0-Setup
+          path: Framelace-RTX-Lab-13.1.0-Windows-x64-setup.exe*
+          if-no-files-found: error
+          retention-days: 14
+

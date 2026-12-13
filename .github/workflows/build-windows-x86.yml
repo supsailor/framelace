@@ -9,7 +9,6 @@ on:
       - 'lib/**'
       - 'scripts/lab13-test.cpp'
       - 'scripts/lab13.iss'
-      - '.github/workflows/build-windows-x86.yml'
 
 permissions:
   contents: read
@@ -209,7 +208,6 @@ jobs:
       - name: Verify executable and check phase calculations
         shell: pwsh
         run: |
-          $expected = (Get-FileHash Framelace-RTX/framelace.exe).Hash
           if ((Get-Item Framelace-RTX/framelace.exe).VersionInfo.ProductVersion -notlike '13.1.0*') { throw 'Incorrect Lab version' }
           if (!(Test-Path Framelace-RTX/platforms/qwindows.dll)) { throw 'Missing Qt platform' }
           cl /std:c++17 /EHsc /O2 scripts/lab13-test.cpp /Fe:lab13test.exe
@@ -219,6 +217,7 @@ jobs:
       - name: Build and verify isolated per-user installer
         shell: pwsh
         run: |
+          $expected = (Get-FileHash Framelace-RTX/framelace.exe).Hash
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress --version=6.4.3 }
           & $iscc scripts/lab13.iss
@@ -226,7 +225,7 @@ jobs:
           $exe = (Get-Item Framelace-RTX-Lab-13.1.0-Windows-x64-setup.exe).FullName
           $dest = Join-Path $env:RUNNER_TEMP Lab13Check
           $p = Start-Process $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$dest") -Wait -PassThru
-          if ($p.ExitCode -or (Get-FileHash "$dest/framelace.exe").Hash -ne $expected) { throw 'Installation check failed' }
+          if ($p.ExitCode -or (Get-FileHash "$dest/framelace.exe").Hash -ne $expected) { throw "Installation check failed: exit=$($p.ExitCode) expected=$expected" }
           $p = Start-Process "$dest/unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -Wait -PassThru
           if ($p.ExitCode -or (Test-Path "$dest/framelace.exe")) { throw 'Uninstall check failed' }
           Get-FileHash $exe
