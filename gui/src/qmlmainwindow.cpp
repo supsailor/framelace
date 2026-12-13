@@ -2412,11 +2412,11 @@ static void logRenderIdleStats(qint64 now_us, qint64 render_duration_us, bool re
 
 static void placebo_log_cb(void *user, pl_log_level level, const char *msg)
 {
-    if (level == PL_LOG_INFO && msg && !detailedVerboseTelemetryEnabled() &&
-        std::strcmp(msg, "Dithering to 10 bit depth") == 0) {
-        static std::atomic_flag seen = ATOMIC_FLAG_INIT;
-        if (seen.test_and_set(std::memory_order_relaxed))
-            return;
+    if (level == PL_LOG_INFO && msg && !detailedVerboseTelemetryEnabled()) {
+        const unsigned bit = std::strcmp(msg, "Dithering disabled") == 0 ? 1u :
+                             std::strcmp(msg, "Dithering to 10 bit depth") == 0 ? 2u : 0u;
+        static std::atomic<unsigned> seen{0};
+        if (bit && (seen.fetch_or(bit, std::memory_order_relaxed) & bit)) return;
     }
     (void)user;
     if (detailedVerboseTelemetryEnabled() &&
@@ -8237,7 +8237,7 @@ qint64 QmlMainWindow::fgCaptureTime(qint64 src_us, qint64 now_us)
     return qMax(src_us + delay, now_us);
 }
 
-void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qint64 in_us)
+void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qint64 in_us, bool capture_mode)
 {
     bool catch_up = false;
     if (fg_last_frame_us > 0) {
@@ -8414,6 +8414,13 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_next_slot_us = v + (fg_mid_count + 1) * step;
     }
 #endif
+#ifdef Q_OS_WIN
+    if (lab13_pacing && labFast.load() && !vs_pacing && fg_mid_count == 3 && !capture_mode) {
+        const double period = stream_configured_frame_interval_ms > 0
+            ? stream_configured_frame_interval_ms * 1000.0 : 1000000.0 / 30;
+        due = lab13_clock.next(now_us, period, !fg_last_due_us || catch_up || fg_drain);
+    } else lab13_clock = {};
+#endif
     fg_queue.push_back({frame, due, in_us, slot_us, gap});
     fg_last_due_us = due;
 }
@@ -8533,7 +8540,8 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
         }
         const bool drain = fg_drain && a;
         const qint64 interp_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-        const bool interpolated = frame_interp && frame_interp->interpolate(drain ? nullptr : a, &next.frame);
+        const bool interpolated = frame_interp && frame_interp->interpolate(drain ? nullptr : a, &next.frame,
+            drain ? 0 : lab13::firstPhase(expired, fg_mid_count));
         fgTimePhase(fg_t_interp_ms, interp_begin_us);
         if (interpolated && !drain) {
             fg_shown_due_us = next.due_us;
@@ -8776,7 +8784,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         labTail.store(qRound(gap_p99 * 1000.0));
         labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lab=12 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
+             << " lab=13 pacing13=" << lab13_pacing << " jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
              << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
              << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
@@ -9295,7 +9303,7 @@ void QmlMainWindow::render()
                 pl_unmap_avframe(placeboGpu(), &direct_frame);
                 direct_frame = {};
                 const qint64 push_now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-                fgPushFrame(mapped, incoming_src_us > 0 ? fgCaptureTime(incoming_src_us, push_now_us) : push_now_us, incoming_in_us);
+                fgPushFrame(mapped, incoming_src_us > 0 ? fgCaptureTime(incoming_src_us, push_now_us) : push_now_us, incoming_in_us, incoming_src_us > 0);
             } else {
                 direct_frame = mapped;
                 meas_new_in_us = incoming_in_us;

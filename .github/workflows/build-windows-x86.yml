@@ -2,6 +2,13 @@ name: Build chiaki-ng Windows x86_64 (VC)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [lab13-optimization]
+    paths:
+      - 'gui/**'
+      - 'lib/**'
+      - 'scripts/lab13-test.cpp'
+      - '.github/workflows/build-windows-x86.yml'
 
 permissions:
   contents: read

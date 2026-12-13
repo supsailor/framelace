@@ -11,35 +11,85 @@
 #include <QPair>
 #include <QVector>
 #include <QThread>
+#include <QWaitCondition>
+#include <deque>
+#include <utility>
 
 static void LogCb(ChiakiLogLevel level, const char *msg, void *user);
 static QString SanitizeLogMessage(const QString &msg);
+
+// Consumers own the file and console. Producers only copy bounded messages.
+class LabLogWriter final : public QThread
+{
+    struct Entry { qint64 time; ChiakiLogLevel level; QByteArray message; };
+    QString path;
+    bool sanitize;
+    QMutex mutex;
+    QWaitCondition ready;
+    std::deque<Entry> queue;
+    unsigned skipped = 0;
+    bool stopping = false;
+
+    void run() override
+    {
+        QFile file(path);
+        if(!path.isEmpty() && !file.open(QIODevice::WriteOnly | QIODevice::Append))
+            chiaki_log_cb_print(CHIAKI_LOG_ERROR, "Cannot open session log", nullptr);
+        for(;;) {
+            std::deque<Entry> batch;
+            unsigned dropped;
+            bool final;
+            {
+                QMutexLocker lock(&mutex);
+                while(queue.empty() && !stopping) ready.wait(&mutex);
+                if(!stopping && queue.size() < 128) ready.wait(&mutex, 40);
+                batch.swap(queue);
+                dropped = std::exchange(skipped, 0u);
+                final = stopping;
+            }
+            QByteArray bytes;
+            if(dropped) bytes += QByteArray("[lab13] log_dropped=") + QByteArray::number(dropped) + '\n';
+            for(const auto &e : batch) {
+                QString message = QString::fromUtf8(e.message);
+                if(sanitize) message = SanitizeLogMessage(message);
+                const auto utf8 = message.toUtf8();
+                chiaki_log_cb_print(e.level, utf8.constData(), nullptr);
+                if(file.isOpen()) {
+                    const auto stamp = QDateTime::fromMSecsSinceEpoch(e.time).toString("yyyy-MM-dd HH:mm:ss:zzzzzz");
+                    bytes += QString("[%1] [%2] %3\n").arg(stamp, QString(chiaki_log_level_char(e.level)), message).toLocal8Bit();
+                }
+            }
+            if(file.isOpen() && !bytes.isEmpty()) {
+                if(file.write(bytes)!=bytes.size() || !file.flush()) {
+                    file.close();
+                    chiaki_log_cb_print(CHIAKI_LOG_ERROR, "Session log write failed", nullptr);
+                }
+            }
+            if(final) return;
+        }
+    }
+public:
+    LabLogWriter(QString filename, bool clean) : path(std::move(filename)), sanitize(clean) { start(); }
+    ~LabLogWriter() override {
+        { QMutexLocker lock(&mutex); stopping = true; ready.wakeOne(); }
+        wait();
+    }
+    void post(ChiakiLogLevel level, const char *message) {
+        QMutexLocker lock(&mutex);
+        const size_t limit = level == CHIAKI_LOG_ERROR ? 1024 : 960;
+        if(queue.size() >= limit || qstrlen(message)>16384) { ++skipped; return; }
+        queue.push_back({QDateTime::currentMSecsSinceEpoch(), level, QByteArray(message)});
+        if(queue.size()==1 || queue.size()==128) ready.wakeOne();
+    }
+};
 
 SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize)
 	: session(session), shutdown(false), sanitize(sanitize)
 {
 	chiaki_log_init(&log, level_mask, LogCb, this);
 
-	if(filename.isEmpty())
-	{
-		file = nullptr;
-		CHIAKI_LOGI(&log, "Logging to file disabled");
-	}
-	else
-	{
-		file = new QFile(filename);
-		if(!file->open(QIODevice::ReadWrite))
-		{
-			delete file;
-			file = nullptr;
-			CHIAKI_LOGI(&log, "Failed to open file %s for logging", filename.toLocal8Bit().constData());
-		}
-		else
-		{
-			CHIAKI_LOGI(&log, "Logging to file %s", filename.toLocal8Bit().constData());
-		}
-	}
-
+	writer.reset(new LabLogWriter(filename, sanitize));
+	CHIAKI_LOGI(&log, "[lab13] asynchronous logging enabled");
 	CHIAKI_LOGI(&log, "Chiaki Version " CHIAKI_VERSION);
 }
 
@@ -50,49 +100,18 @@ SessionLog::~SessionLog()
 
 void SessionLog::PrepareShutdown()
 {
-	// Signal that we're shutting down - no more logging allowed
-	shutdown.storeRelaxed(true);
-
-	// Wait a moment for any in-flight log calls to complete
-	QThread::msleep(10);
-
-	// Now safe to clean up
-	QMutexLocker lock(&file_mutex);
-	if(file)
-	{
-		file->flush();
-		delete file;
-		file = nullptr;
-	}
+    std::unique_ptr<LabLogWriter> retiring;
+    {
+        QMutexLocker lock(&file_mutex);
+        shutdown.storeRelaxed(true);
+        retiring = std::move(writer);
+    }
 }
 
 void SessionLog::Log(ChiakiLogLevel level, const char *msg)
 {
-	QString sanitized_msg = sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
-	QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
-	const char *output_msg = sanitized_utf8.constData();
-
-	// Check if we're shutting down - if so, skip file logging
-	if(shutdown.loadRelaxed())
-	{
-		chiaki_log_cb_print(level, output_msg, nullptr);
-		return;
-	}
-
-	chiaki_log_cb_print(level, output_msg, nullptr);
-
-	QMutexLocker lock(&file_mutex);
-	if(file && !shutdown.loadRelaxed())
-	{
-		static const QString date_format = "yyyy-MM-dd HH:mm:ss:zzzzzz";
-		QString str = QString("[%1] [%2] %3\n").arg(
-				QDateTime::currentDateTime().toString(date_format),
-				QString(chiaki_log_level_char(level)),
-				sanitized_msg);
-
-		file->write(str.toLocal8Bit());
-		file->flush();
-	}
+    QMutexLocker lock(&file_mutex);
+    if(writer && !shutdown.loadRelaxed() && msg) writer->post(level, msg);
 }
 
 class SessionLogPrivate

@@ -10,7 +10,8 @@
 #include <QMutex>
 #include <QAtomicInteger>
 
-class QFile;
+#include <memory>
+class LabLogWriter;
 class StreamSession;
 
 class SessionLog
@@ -20,7 +21,7 @@ class SessionLog
 	private:
 		StreamSession *session;
 		ChiakiLog log;
-		QFile *file;
+		std::unique_ptr<LabLogWriter> writer;
 		QMutex file_mutex;
 		QAtomicInteger<bool> shutdown;
 		bool sanitize;

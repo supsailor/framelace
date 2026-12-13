@@ -1226,7 +1226,7 @@ bool FrameInterpolator::runOpticalFlow(int cur_slot)
     return ok;
 }
 
-bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct pl_frame *b)
+bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int first_phase)
 {
     const int cur = 1 - prev_slot;
     const pl_tex la = luma[prev_slot].tex, lb = luma[cur].tex;
@@ -1324,7 +1324,7 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
     }
 
     // Pass 2/3: generated frame planes, once per frame time t
-    for (int k = 0; k < num_mids; k++)
+    for (int k = first_phase; k < num_mids; k++)
     for (int plane = 0; plane < 2; plane++) {
         pl_shader sh = pl_dispatch_begin(dp);
         pl_tex dst = out_planes[k][plane];
@@ -1366,7 +1366,7 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
         const int w = dst->params.w, h = dst->params.h;
         if (!pl_dispatch_compute(dp, PL_TMP(pl_dispatch_compute_params,
                 .shader = &sh, .dispatch_size = {(w + 15) / 16, (h + 15) / 16, 1},
-                .timer = k == 0 ? timers[plane == 0 ? kTMidY : kTMidUV] : nullptr)))
+                .timer = k == first_phase ? timers[plane == 0 ? kTMidY : kTMidUV] : nullptr)))
             return false;
     }
     return true;
@@ -1557,7 +1557,7 @@ FrameInterpolator::GpuStats FrameInterpolator::takeGpuStats()
     return g;
 }
 
-bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_frame *b)
+bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_frame *b, int first_phase)
 {
     pollTimers();
     pollQuality();
@@ -1582,7 +1582,7 @@ bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_fr
     bool ok = b_acq && runLuma(b, slot) && (!compute_flow || runPyramid(slot));
     const bool luma_ok = ok;
     if (ok && use_a)
-        ok = a_acq && (compute_flow ? runComputeFlow(slot) : runOpticalFlow(slot)) && runInterpolation(a, b);
+        ok = a_acq && (compute_flow ? runComputeFlow(slot) : runOpticalFlow(slot)) && runInterpolation(a, b, first_phase);
     if (use_a && am->release)
         am->release(gpu, am);
     if (bm->release)
@@ -1597,7 +1597,7 @@ bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_fr
         failed++;
         return false;
     }
-    for (int k = 0; k < num_mids; k++) {
+    for (int k = first_phase; k < num_mids; k++) {
         mids[k] = *b;
         mids[k].planes[0].texture = out_planes[k][0];
         mids[k].planes[1].texture = out_planes[k][1];

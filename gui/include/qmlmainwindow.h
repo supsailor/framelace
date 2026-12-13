@@ -1,6 +1,7 @@
 #pragma once
 
 #include "streamsession.h"
+#include "lab13clock.hpp"
 #include "settings.h"
 
 #include <QMutex>
@@ -383,6 +384,8 @@ private:
     int fg_mid_index = 0;
     int fg_mid_count = 1; // generated frames per stream frame: 1 (2x) or 3 (4x)
     qint64 fg_last_due_us = 0;
+    lab13::PhaseClock lab13_clock;
+    const bool lab13_pacing = !qEnvironmentVariableIsSet("FRAMELACE_LAB12_PACING");
     qint64 fg_last_frame_us = 0;
     double fg_interval_ms = 33.333;
     int fg_buffer_us = 8000;
@@ -443,7 +446,7 @@ private:
     int fg_sw_slot = 0;
     void fgUpdateOverlayStats(qint64 now_us);
     void fgReset();
-    void fgPushFrame(const struct pl_frame &frame, qint64 now_us, qint64 in_us);
+    void fgPushFrame(const struct pl_frame &frame, qint64 now_us, qint64 in_us, bool capture_mode);
     // Measurement (Direct Mapping path, FG on and off): latency from decoded
     // frame handoff to present, and spacing of presents that show a new image.
     void measPresented(qint64 present_us, bool deferred);

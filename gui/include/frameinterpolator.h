@@ -38,12 +38,12 @@ public:
     // (mapped) by the caller and must stay mapped while midFrame() is in use
     // and until the next call. Returns true if a mid frame between `a` and `b`
     // was produced (see midFrame()).
-    bool interpolate(const struct pl_frame *a, const struct pl_frame *b);
+    bool interpolate(const struct pl_frame *a, const struct pl_frame *b, int first_phase = 0);
 
     // Forget history (stream reset / frame mapping restarted).
     void reset() { has_prev_luma = false; }
 
-    // Generated frames from the last interpolate(), in display order
+    // Only phases from first_phase onward are valid after interpolate()
     // (i < midCount()): t = (i + 1) / (midCount() + 1) between A and B.
     const struct pl_frame *midFrame(int i = 0) const { return &mids[i]; }
     // 1 = 2x (one frame at t = 0.5, the default), 3 = 4x (t = 0.25, 0.5, 0.75).
@@ -103,7 +103,7 @@ private:
     void destroyResources();
     bool runLuma(const struct pl_frame *frame, int slot);
     bool runOpticalFlow(int cur_slot);
-    bool runInterpolation(const struct pl_frame *a, const struct pl_frame *b);
+    bool runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int first_phase = 0);
     void pollTimers();
     void pollQuality();
     static constexpr int kStatsRing = 4;
