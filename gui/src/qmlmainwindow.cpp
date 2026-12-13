@@ -2412,6 +2412,12 @@ static void logRenderIdleStats(qint64 now_us, qint64 render_duration_us, bool re
 
 static void placebo_log_cb(void *user, pl_log_level level, const char *msg)
 {
+    if (level == PL_LOG_INFO && msg && !detailedVerboseTelemetryEnabled() &&
+        std::strcmp(msg, "Dithering to 10 bit depth") == 0) {
+        static std::atomic_flag seen = ATOMIC_FLAG_INIT;
+        if (seen.test_and_set(std::memory_order_relaxed))
+            return;
+    }
     (void)user;
     if (detailedVerboseTelemetryEnabled() &&
         (level == PL_LOG_TRACE || level == PL_LOG_DEBUG)) {
@@ -8672,6 +8678,8 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         if (meas_last_image_us > 0 && present_us > meas_last_image_us && meas_gap_ms.size() < 4096)
             {
                 const auto gap = present_us - meas_last_image_us;
+                if (gap > 50000)
+                    qCInfo(chiakiGui).nospace() << "[lab12] stage=present t_us=" << present_us << " gap_us=" << gap;
                 meas_gap_ms.push_back(gap / 1000.0f);
                 const auto idx = labCursor.load();
                 labHistory[idx % 96].store(int(qMin<qint64>(gap, 1000000)));
@@ -8768,7 +8776,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         labTail.store(qRound(gap_p99 * 1000.0));
         labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lab=11 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
+             << " lab=12 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
              << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
              << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
