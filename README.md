@@ -1,12 +1,12 @@
-![Framelace RTX • Windows x64 and macOS Apple Silicon](social.png)
+![Framelace RTX • Windows x64 and macOS Apple Silicon](framelace-rtx-lab11.png)
 
 # Framelace RTX · PS5 Remote Play with frame generation
 
 Play a 30 fps PS5 game on your PC or Mac with smoother camera motion. Framelace RTX estimates motion between incoming frames and draws intermediate views locally. **2× targets 60 fps. On a high-refresh Windows display, 4× targets 120 fps.** Your PS5 still runs the game at its original frame rate.
 
-[**Download for Windows x64**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-Windows-x64-setup.exe)  ·  [**Download for macOS Apple Silicon**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-macOS-arm64.dmg)  ·  [SHA-256](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/SHA256SUMS.txt)
+[**Download for Windows x64**](https://github.com/supsailor/framelace-rtx/releases/download/v1.7.11-lab11/Framelace-Lab11-Windows-x64-setup.exe)  ·  [**Download for macOS Apple Silicon**](https://github.com/supsailor/framelace-rtx/releases/download/v1.7.11-lab11/Framelace-Lab11-macOS-arm64.dmg)  ·  [SHA-256](https://github.com/supsailor/framelace-rtx/releases/download/v1.7.11-lab11/SHA256SUMS.txt)
 
-[Release notes](https://github.com/supsailor/framelace/releases/tag/v1.7.11-lab11) · [Русская инструкция](#быстрый-старт) · [Report a problem](https://github.com/supsailor/framelace/issues)
+[Release notes](https://github.com/supsailor/framelace-rtx/releases/tag/v1.7.11-lab11) · [Русская инструкция](#быстрый-старт) · [Report a problem](https://github.com/supsailor/framelace-rtx/issues)
 
 ## Lab 11 preview
 
@@ -62,7 +62,7 @@ When reporting an issue, include the build, OS, GPU, refresh rate, source resolu
 
 ## Build and attribution
 
-See the [Windows and macOS build recipe](.github/workflows/release-lab11.yml) for pinned settings, dependencies and packaging. Clone with submodules using `git clone --recursive --branch v1.7.11-lab11 https://github.com/supsailor/framelace.git`. The source archives on GitHub do not bundle submodule contents.
+See the [Windows and macOS build recipe](.github/workflows/release-lab11.yml) for pinned settings, dependencies and packaging. Clone with submodules using `git clone --recursive --branch v1.7.11-lab11 https://github.com/supsailor/framelace-rtx.git`. The source archives on GitHub do not bundle submodule contents.
 
 This is an independent fork of [Framelace by SalihKocaturk](https://github.com/SalihKocaturk/framelace), based on [chiaki-ng](https://github.com/streetpea/chiaki-ng) and [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki). AGPL-3.0 with the project's OpenSSL exception. See [third-party notices](scripts/windows-framegen/THIRD-PARTY.txt). Geist, Geist Mono and Anton are distributed under SIL OFL 1.1.
 
