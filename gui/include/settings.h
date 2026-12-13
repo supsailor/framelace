@@ -550,8 +550,8 @@ class Settings : public QObject
 			return x == 4 ? 4 : 2;
 		}
 		void SetFrameGenMultiplier(int x) { settings.setValue("settings/framegen_multiplier", x == 4 ? 4 : 2); }
-		int GetFrameGenDisplayHz() const { const int hz = settings.value("settings/framegen_display_hz", 0).toInt(); return hz == 60 || hz == 120 ? hz : 0; }
-		void SetFrameGenDisplayHz(int hz) { settings.setValue("settings/framegen_display_hz", hz == 60 || hz == 120 ? hz : 0); }
+		int GetFrameGenDisplayHz() const { const int hz = settings.value("settings/framegen_display_hz", 0).toInt(); return hz == 60 || hz == 120 || hz == 240 ? hz : 0; }
+		void SetFrameGenDisplayHz(int hz) { settings.setValue("settings/framegen_display_hz", hz == 60 || hz == 120 || hz == 240 ? hz : 0); }
 		void SetPlaceboFrameMixer(PlaceboFrameMixer frame_mixer);
 
 		bool GetPlaceboDeinterlaceEnabled() const;

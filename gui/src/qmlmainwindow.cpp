@@ -1,8 +1,11 @@
 #include "qmlmainwindow.h"
+#include "lab11.h"
 
 #include <algorithm>
 #include <cmath>
 #include "qmlbackend.h"
+#include "qmlsettings.h"
+#include <QSettings>
 #include "qmlsvgprovider.h"
 #include "chiaki/log.h"
 #include "chiaki/time.h"
@@ -67,6 +70,8 @@ extern "C" {
 #include <QTimer>
 #include <QWaitCondition>
 #include <QProcess>
+#include <QHash>
+#include <QCoreApplication>
 #include <QProcessEnvironment>
 #include <QtGlobal>
 #include <chrono>
@@ -80,6 +85,10 @@ extern "C" {
 #if defined(Q_OS_MACOS)
 #include <objc/message.h>
 #include <objc/runtime.h>
+#endif
+
+#ifdef Q_OS_WIN
+#include "rtxvideobridge.hpp"
 #endif
 
 Q_LOGGING_CATEGORY(chiakiGui, "chiaki.gui", QtInfoMsg);
@@ -189,7 +198,12 @@ public:
         packetLossRow = makeRow(tr("packet loss"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, packetLossValue);
         droppedFramesRow = makeRow(tr("dropped frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, droppedFramesValue);
         lostFramesRow = makeRow(tr("lost frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, lostFramesValue);
-        fgFpsRow = makeRow(tr("output fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgFpsValue);
+        modeRow = makeRow(tr("F10  /  generator"), QColor(QStringLiteral("#87c8ff")), titleFont, valueFont, modeValue);
+        metricRow = makeRow(tr("GPU ms / flow risk"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, metricValue);
+        spatialRow = makeRow(tr("spatial filter"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, spatialValue);
+        sourceRow = makeRow(tr("source / gen fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, sourceValue);
+        timingRow = makeRow(tr("step p95 / max ms"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, timingValue);
+        fgFpsRow = makeRow(tr("scheduled fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgFpsValue);
         fgGeneratedRow = makeRow(tr("generated frames"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgGeneratedValue);
 
         outer->addWidget(panel, 0, Qt::AlignRight | Qt::AlignVCenter);
@@ -295,12 +309,29 @@ public:
         // Frame generation: output fps (real + generated) and how many
         // in-between frames were generated so far. Hidden when it is off.
         const bool fg = owner && owner->frameGenAvailable();
+        spatialRow->setVisible(hasSession);
+        if (owner) spatialValue->setText(owner->spatialFilterName());
+        modeRow->setVisible(fg);
+        metricRow->setVisible(fg);
+        if (fg) {
+            const auto lab = owner->labStatus();
+            modeValue->setText(lab.value("active").toString());
+            const double gpuMs = lab.value("gpu").toDouble();
+            const double risk = lab.value("bad").toDouble();
+            metricValue->setText((gpuMs < 0 ? QStringLiteral("--") : QString::number(gpuMs, 'f', 2))
+                + QStringLiteral(" / ") + (risk < 0 ? QStringLiteral("--") : QString::number(risk, 'f', 1) + "%"));
+        }
+        sourceRow->setVisible(fg);
+        timingRow->setVisible(fg);
         fgFpsRow->setVisible(fg);
         fgGeneratedRow->setVisible(fg);
         if (fg) {
-            fgFpsValue->setText(tr("%1 (+%2)")
-                .arg(owner->frameGenOutputFps(), 0, 'f', 1)
+            fgFpsValue->setText(QString::number(owner->frameGenOutputFps(), 'f', 1));
+            sourceValue->setText(tr("%1 / %2").arg(owner->fgScheduledReal(), 0, 'f', 1)
                 .arg(owner->frameGenMidFps(), 0, 'f', 1));
+            timingValue->setText(owner->fgGapMax() > 0
+                ? tr("%1 / %2").arg(owner->fgGap95(), 0, 'f', 2).arg(owner->fgGapMax(), 0, 'f', 2)
+                : QStringLiteral("--"));
             fgGeneratedValue->setText(QString::number(owner->frameGenGeneratedFrames()));
         }
     }
@@ -309,12 +340,16 @@ private:
     QPointer<QmlMainWindow> owner;
     QPointer<QmlBackend> backend;
     QPointer<StreamSession> current_session;
+    QWidget *modeRow = nullptr, *metricRow = nullptr;
+    QLabel *modeValue = nullptr, *metricValue = nullptr;
     QWidget *bitrateRow = nullptr;
     QWidget *queueRow = nullptr;
     QWidget *pendingRow = nullptr;
     QWidget *packetLossRow = nullptr;
     QWidget *droppedFramesRow = nullptr;
     QWidget *lostFramesRow = nullptr;
+    QWidget *spatialRow = nullptr, *sourceRow = nullptr, *timingRow = nullptr;
+    QLabel *spatialValue = nullptr, *sourceValue = nullptr, *timingValue = nullptr;
     QWidget *fgFpsRow = nullptr;
     QWidget *fgGeneratedRow = nullptr;
     QLabel *bitrateValue = nullptr;
@@ -2912,9 +2947,14 @@ QmlMainWindow::~QmlMainWindow()
     }
     pl_cache_destroy(&placebo_cache);
     pl_queue_destroy(&placebo_queue);
+#ifdef Q_OS_WIN
+    vsrBridge.reset();
+#endif
     pl_renderer_destroy(&placebo_renderer);
     // User shader hooks hold a reference to the GPU (their descriptors destroy
     // buffers/textures via p->gpu), so they must be released before the GPU is.
+    pl_mpv_user_shader_destroy(&nisHook);
+    nisTried = false;
     pl_mpv_user_shader_destroy(&fsr_hook);
     pl_mpv_user_shader_destroy(&fsrcnnx_hook_8);
     pl_mpv_user_shader_destroy(&fsrcnnx_hook_16);
@@ -3062,6 +3102,7 @@ void QmlMainWindow::setStatsOverlayActive(bool active)
 {
     const bool previous = stats_overlay_visible;
     stats_overlay_visible = active;
+    stats_overlay_active.storeRelease(active ? 1 : 0);
     if (stats_overlay_widget)
         stats_overlay_widget->setOverlayVisible(active);
     if (active)
@@ -3253,6 +3294,9 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
     const qint64 present_entry_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     if (decoder_delivery_us > 0 && present_entry_us >= decoder_delivery_us) {
         const qint64 gui_handoff_us = present_entry_us - decoder_delivery_us;
+        int previous = labHandoffMax.load();
+        const int sample = int(qMin<qint64>(gui_handoff_us, 10000000));
+        while (previous < sample && !labHandoffMax.compare_exchange_weak(previous, sample)) {}
         if (gui_handoff_us >= 12000) {
             CHIAKI_NOISY_DEBUG().nospace()
                 << "[decode] gui_handoff_outlier_us=" << gui_handoff_us
@@ -3260,6 +3304,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
         }
     }
 
+    if (frames_lost > 0) labDecoderDrops.fetch_add(frames_lost);
     dropped_frames_current.fetchAndAddRelaxed(frames_lost);
 
     if (!frame.frame)
@@ -3270,6 +3315,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
             QMutexLocker locker(&direct_frame_mutex);
             if (direct_pending_frame) {
                 av_frame_free(&direct_pending_frame);
+                labPendingDrops.fetch_add(1);
                 dropped_frames_current.fetchAndAddRelaxed(1);
             }
             direct_pending_frame = frame.frame;
@@ -5178,6 +5224,9 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 
         delete frame_interp;
         frame_interp = nullptr;
+#ifdef Q_OS_WIN
+        vsrBridge.reset();
+#endif
         if (placebo_vulkan)
             pl_vulkan_destroy(&placebo_vulkan);
         if (placebo_vk_inst)
@@ -5277,6 +5326,9 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
             VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME,
             nullptr, // frame generation (optical flow), only when requested
+#ifdef Q_OS_WIN
+            nullptr, nullptr, // optional D3D11 interop
+#endif
         };
         // Frame generation only runs on the direct mapping path. When it is off
         // the device is created exactly as upstream does.
@@ -5302,7 +5354,11 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             vulkan_params.features = FrameInterpolator::requiredFeatures();
         }
 #endif
-        // Test switch: pick a GPU by (part of) its name, e.g.
+    #ifdef Q_OS_WIN
+        opt_dev_extensions[vulkan_params.num_opt_extensions++] = "VK_KHR_external_memory_win32";
+        opt_dev_extensions[vulkan_params.num_opt_extensions++] = "VK_KHR_external_semaphore_win32";
+#endif
+    // Test switch: pick a GPU by (part of) its name, e.g.
         // CHIAKI_VULKAN_DEVICE=780M. Unset -> libplacebo's default choice.
         const QString vk_device_name = qEnvironmentVariable("CHIAKI_VULKAN_DEVICE");
         if (!vk_device_name.isEmpty()) {
@@ -5563,6 +5619,22 @@ renderer_backend_ready:
     });
 #endif
     backend = new QmlBackend(settings, this);
+#ifdef Q_OS_WIN
+    {
+        QSettings prefs;
+        labOFA = frame_interp && frame_interp->hasEngine();
+        int flags = prefs.value("FrameLab/profile", 0).toInt() & 7;
+        if ((flags & 3) == 3) flags &= ~3;
+        if (!labOFA && !(flags & 3)) flags |= 1;
+        labRequest.store(flags | (settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
+        if (!qEnvironmentVariableIsSet("FRAMELACE_VSR"))
+            vsrRequested.store(prefs.value("FrameLab/vsr", false).toBool());
+        connect(backend->qmlSettings(), &QmlSettings::frameGenMultiplierChanged, this, [this]() {
+            labRequest.store((labRequest.load() & ~24) | (this->settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
+            emit frameGenStatsChanged();
+        });
+    }
+#endif
     stats_overlay_widget = new StatsOverlayWidget(this, backend);
     notice_overlay_widget = new NoticeOverlayWidget(this);
     connect(this, &QmlMainWindow::frameGenQualityLowered, this, [this](int q) {
@@ -6948,7 +7020,7 @@ void QmlMainWindow::matchDisplayRate()
     double hz = 0.0;
     const double want_hz = settings ? settings->GetFrameGenDisplayHz() : 0;
     // Frame gen output: 60 fps at 2x, 120 fps at 4x (from a 30 fps stream).
-    const double out_fps = 30.0 * (fg_mid_count + 1);
+    const double out_fps = labRequest.load() & 16 ? 240.0 : labRequest.load() & 8 ? 120.0 : 60.0;
     const QString m = winDisplayRateMatch(reinterpret_cast<void *>(winId()), out_fps, want_hz, &hz);
     if (!m.isEmpty())
         qCInfo(chiakiGui).noquote() << m;
@@ -6961,8 +7033,858 @@ void QmlMainWindow::matchDisplayRate()
 
 // Frame generation's 60 fps is only even on a 60 Hz display (one image per
 // refresh, paced by VSync); log a warning for other rates.
+// NVIDIA Image Scaling 1.0.3. mpv GLSL port from hooke007/mpv_PlayKit
+// portable_config/shaders/NV/NVScaler_RT.glsl @ a2f81bc123d6fe773c2bda12e06d01879600f63e
+// The MIT License(MIT)
+//
+// Copyright(c) 2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of
+// this software and associated documentation files(the "Software"), to deal in
+// the Software without restriction, including without limitation the rights to
+// use, copy, modify, merge, publish, distribute, sublicense, and / or sell copies of
+// the Software, and to permit persons to whom the Software is furnished to do so,
+// subject to the following conditions :
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+// IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+// CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+static constexpr char labNisSource[] = R"NIS(
+//!HOOK MAIN
+//!BIND HOOKED
+//!BIND coef_scaler_fp16
+//!BIND coef_usm_fp16
+//!BIND coef_scaler
+//!BIND coef_usm
+//!DESC [NVScaler_RT] (SDK v1.0.3)
+//!WIDTH OUTPUT.w
+//!HEIGHT OUTPUT.h
+//!WHEN OUTPUT.w HOOKED.w 1.0 * > OUTPUT.h HOOKED.h 1.0 * > *
+//!COMPUTE 32 24 256 1
+
+#define SHARP 0.5
+#define NIS_HDR_MODE 0
+#define FP16   1
+
+// Constants
+#define kPhaseCount 64
+#define kFilterSize 6
+#define kSupportSize 6
+#define kPadSize 6
+#define NIS_BLOCK_WIDTH 32
+#define NIS_BLOCK_HEIGHT 24
+#define NIS_THREAD_GROUP_SIZE 256
+
+#define kTilePitch (NIS_BLOCK_WIDTH + kPadSize)
+#define kTileSize (kTilePitch * (NIS_BLOCK_HEIGHT + kPadSize))
+#define kEdgeMapPitch (NIS_BLOCK_WIDTH + 2)
+#define kEdgeMapSize (kEdgeMapPitch * (NIS_BLOCK_HEIGHT + 2))
+
+#define kHDRCompressionFactor 0.282842712
+
+shared float shPixelsY[kTileSize];
+shared float shCoefScaler[kPhaseCount][kFilterSize];
+shared float shCoefUSM[kPhaseCount][kFilterSize];
+shared vec4 shEdgeMap[kEdgeMapSize];
+
+// Sharpness (computed from SHARP)
+float getDetectRatio() { return 2.0 * 1127.0 / 1024.0; }
+float getDetectThres() {
+#if NIS_HDR_MODE == 1 || NIS_HDR_MODE == 2
+	return 32.0 / 1024.0;
+#else
+	return 64.0 / 1024.0;
+#endif
+}
+float getMinContrastRatio() {
+#if NIS_HDR_MODE == 1 || NIS_HDR_MODE == 2
+	return 1.5;
+#else
+	return 2.0;
+#endif
+}
+float getMaxContrastRatio() {
+#if NIS_HDR_MODE == 1 || NIS_HDR_MODE == 2
+	return 5.0;
+#else
+	return 10.0;
+#endif
+}
+
+float getRatioNorm() {
+	return 1.0 / (getMaxContrastRatio() - getMinContrastRatio());
+}
+
+float getSharpStartY() {
+#if NIS_HDR_MODE == 2
+	return 0.35;
+#elif NIS_HDR_MODE == 1
+	return 0.3;
+#else
+	return 0.45;
+#endif
+}
+
+float getSharpEndY() {
+#if NIS_HDR_MODE == 2
+	return 0.55;
+#elif NIS_HDR_MODE == 1
+	return 0.5;
+#else
+	return 0.9;
+#endif
+}
+
+float getSharpScaleY() {
+	return 1.0 / (getSharpEndY() - getSharpStartY());
+}
+
+float getSharpStrengthMin() {
+	float sharpen_slider = SHARP - 0.5;
+	float MinScale = (sharpen_slider >= 0.0) ? 1.25 : 1.0;
+#if NIS_HDR_MODE == 1 || NIS_HDR_MODE == 2
+	return max(0.0, 0.4 + sharpen_slider * MinScale * 1.1);
+#else
+	return max(0.0, 0.4 + sharpen_slider * MinScale * 1.2);
+#endif
+}
+
+float getSharpStrengthMax() {
+	float sharpen_slider = SHARP - 0.5;
+	float MaxScale = (sharpen_slider >= 0.0) ? 1.25 : 1.75;
+#if NIS_HDR_MODE == 1 || NIS_HDR_MODE == 2
+	return 2.2 + sharpen_slider * MaxScale * 1.8;
+#else
+	return 1.6 + sharpen_slider * MaxScale * 1.8;
+#endif
+}
+
+float getSharpStrengthScale() {
+	return getSharpStrengthMax() - getSharpStrengthMin();
+}
+
+float getSharpLimitMin() {
+	float sharpen_slider = SHARP - 0.5;
+	float LimitScale = (sharpen_slider >= 0.0) ? 1.25 : 1.0;
+#if NIS_HDR_MODE == 1 || NIS_HDR_MODE == 2
+	return max(0.06, 0.10 + sharpen_slider * LimitScale * 0.28);
+#else
+	return max(0.1, 0.14 + sharpen_slider * LimitScale * 0.32);
+#endif
+}
+
+float getSharpLimitMax() {
+	float sharpen_slider = SHARP - 0.5;
+	float LimitScale = (sharpen_slider >= 0.0) ? 1.25 : 1.0;
+#if NIS_HDR_MODE == 1 || NIS_HDR_MODE == 2
+	return 0.6 + sharpen_slider * LimitScale * 0.6;
+#else
+	return 0.5 + sharpen_slider * LimitScale * 0.6;
+#endif
+}
+
+float getSharpLimitScale() {
+	return getSharpLimitMax() - getSharpLimitMin();
+}
+
+float getY(vec3 rgba) {
+#if NIS_HDR_MODE == 2
+	return 0.262 * rgba.r + 0.678 * rgba.g + 0.0593 * rgba.b;
+#elif NIS_HDR_MODE == 1
+	return sqrt(0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b) * kHDRCompressionFactor;
+#else
+	return 0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b;
+#endif
+}
+
+float getYLinear(vec3 rgba) {
+	return 0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b;
+}
+
+vec4 GetEdgeMap(float p[4][4], int i, int j) {
+	float kDetectRatio = getDetectRatio();
+	float kDetectThres = getDetectThres();
+
+	float g_0 = abs(p[0 + i][0 + j] + p[0 + i][1 + j] + p[0 + i][2 + j] - p[2 + i][0 + j] - p[2 + i][1 + j] - p[2 + i][2 + j]);
+	float g_45 = abs(p[1 + i][0 + j] + p[0 + i][0 + j] + p[0 + i][1 + j] - p[2 + i][1 + j] - p[2 + i][2 + j] - p[1 + i][2 + j]);
+	float g_90 = abs(p[0 + i][0 + j] + p[1 + i][0 + j] + p[2 + i][0 + j] - p[0 + i][2 + j] - p[1 + i][2 + j] - p[2 + i][2 + j]);
+	float g_135 = abs(p[1 + i][0 + j] + p[2 + i][0 + j] + p[2 + i][1 + j] - p[0 + i][1 + j] - p[0 + i][2 + j] - p[1 + i][2 + j]);
+
+	float g_0_90_max = max(g_0, g_90);
+	float g_0_90_min = min(g_0, g_90);
+	float g_45_135_max = max(g_45, g_135);
+	float g_45_135_min = min(g_45, g_135);
+
+	if (g_0_90_max + g_45_135_max == 0.0) {
+		return vec4(0.0);
+	}
+
+	float e_0_90 = min(g_0_90_max / (g_0_90_max + g_45_135_max), 1.0);
+	float e_45_135 = 1.0 - e_0_90;
+
+	bool c_0_90 = (g_0_90_max > (g_0_90_min * kDetectRatio)) && (g_0_90_max > kDetectThres) && (g_0_90_max > g_45_135_min);
+	bool c_45_135 = (g_45_135_max > (g_45_135_min * kDetectRatio)) && (g_45_135_max > kDetectThres) && (g_45_135_max > g_0_90_min);
+	bool c_g_0_90 = g_0_90_max == g_0;
+	bool c_g_45_135 = g_45_135_max == g_45;
+
+	float f_e_0_90 = (c_0_90 && c_45_135) ? e_0_90 : 1.0;
+	float f_e_45_135 = (c_0_90 && c_45_135) ? e_45_135 : 1.0;
+
+	float weight_0 = (c_0_90 && c_g_0_90) ? f_e_0_90 : 0.0;
+	float weight_90 = (c_0_90 && !c_g_0_90) ? f_e_0_90 : 0.0;
+	float weight_45 = (c_45_135 && c_g_45_135) ? f_e_45_135 : 0.0;
+	float weight_135 = (c_45_135 && !c_g_45_135) ? f_e_45_135 : 0.0;
+
+	return vec4(weight_0, weight_90, weight_45, weight_135);
+}
+
+void LoadFilterBanksSh(int i0) {
+	int i = i0;
+	if (i < kPhaseCount * 2) {
+		int phase = i >> 1;
+		int vIdx = i & 1;
+
+#if FP16
+		vec4 v = texelFetch(coef_scaler_fp16, ivec2(vIdx, phase), 0);
+#else
+		vec4 v = texelFetch(coef_scaler, ivec2(vIdx, phase), 0);
+#endif
+		int filterOffset = vIdx * 4;
+		shCoefScaler[phase][filterOffset + 0] = v.x;
+		shCoefScaler[phase][filterOffset + 1] = v.y;
+		if (vIdx == 0) {
+			shCoefScaler[phase][2] = v.z;
+			shCoefScaler[phase][3] = v.w;
+		}
+
+#if FP16
+		v = texelFetch(coef_usm_fp16, ivec2(vIdx, phase), 0);
+#else
+		v = texelFetch(coef_usm, ivec2(vIdx, phase), 0);
+#endif
+		shCoefUSM[phase][filterOffset + 0] = v.x;
+		shCoefUSM[phase][filterOffset + 1] = v.y;
+		if (vIdx == 0) {
+			shCoefUSM[phase][2] = v.z;
+			shCoefUSM[phase][3] = v.w;
+		}
+	}
+}
+
+float CalcLTI(float p0, float p1, float p2, float p3, float p4, float p5, int phase_index) {
+	float kEps = 1.0 / 255.0;
+	float kMinContrastRatio = getMinContrastRatio();
+	float kRatioNorm = getRatioNorm();
+	float kContrastBoost = 1.0;
+
+	bool selector = (phase_index <= kPhaseCount / 2);
+	float sel = selector ? p0 : p3;
+	float a_min = min(min(p1, p2), sel);
+	float a_max = max(max(p1, p2), sel);
+	sel = selector ? p2 : p5;
+	float b_min = min(min(p3, p4), sel);
+	float b_max = max(max(p3, p4), sel);
+
+	float a_cont = a_max - a_min;
+	float b_cont = b_max - b_min;
+
+	float cont_ratio = max(a_cont, b_cont) / (min(a_cont, b_cont) + kEps);
+	return (1.0 - clamp((cont_ratio - kMinContrastRatio) * kRatioNorm, 0.0, 1.0)) * kContrastBoost;
+}
+
+vec4 GetInterpEdgeMap(vec4 edge[2][2], float phase_frac_x, float phase_frac_y) {
+	vec4 h0 = mix(edge[0][0], edge[0][1], phase_frac_x);
+	vec4 h1 = mix(edge[1][0], edge[1][1], phase_frac_x);
+	return mix(h0, h1, phase_frac_y);
+}
+
+float EvalPoly6(float pxl[6], int phase_int) {
+	float kSharpStartY = getSharpStartY();
+	float kSharpScaleY = getSharpScaleY();
+	float kSharpStrengthMin = getSharpStrengthMin();
+	float kSharpStrengthScale = getSharpStrengthScale();
+	float kSharpLimitMin = getSharpLimitMin();
+	float kSharpLimitScale = getSharpLimitScale();
+
+	float y = 0.0;
+	for (int i = 0; i < 6; ++i) {
+		y += shCoefScaler[phase_int][i] * pxl[i];
+	}
+
+	float y_usm = 0.0;
+	for (int i = 0; i < 6; ++i) {
+		y_usm += shCoefUSM[phase_int][i] * pxl[i];
+	}
+
+	float y_scale = 1.0 - clamp((y - kSharpStartY) * kSharpScaleY, 0.0, 1.0);
+	float y_sharpness = y_scale * kSharpStrengthScale + kSharpStrengthMin;
+	y_usm *= y_sharpness;
+
+	float y_sharpness_limit = (y_scale * kSharpLimitScale + kSharpLimitMin) * y;
+	y_usm = min(y_sharpness_limit, max(-y_sharpness_limit, y_usm));
+	y_usm *= CalcLTI(pxl[0], pxl[1], pxl[2], pxl[3], pxl[4], pxl[5], phase_int);
+
+	return y + y_usm;
+}
+
+float FilterNormal(float p[6][6], int phase_x_frac_int, int phase_y_frac_int) {
+	float h_acc = 0.0;
+	for (int j = 0; j < 6; ++j) {
+		float v_acc = 0.0;
+		for (int i = 0; i < 6; ++i) {
+			v_acc += p[i][j] * shCoefScaler[phase_y_frac_int][i];
+		}
+		h_acc += v_acc * shCoefScaler[phase_x_frac_int][j];
+	}
+	return h_acc;
+}
+
+float AddDirFilters(float p[6][6], float phase_x_frac, float phase_y_frac, int phase_x_frac_int, int phase_y_frac_int, vec4 w) {
+	float f = 0.0;
+
+	if (w.x > 0.0) {
+		float interp0Deg[6];
+		for (int i = 0; i < 6; ++i) {
+			interp0Deg[i] = mix(p[i][2], p[i][3], phase_x_frac);
+		}
+		f += EvalPoly6(interp0Deg, phase_y_frac_int) * w.x;
+	}
+
+	if (w.y > 0.0) {
+		float interp90Deg[6];
+		for (int i = 0; i < 6; ++i) {
+			interp90Deg[i] = mix(p[2][i], p[3][i], phase_y_frac);
+		}
+		f += EvalPoly6(interp90Deg, phase_x_frac_int) * w.y;
+	}
+
+	if (w.z > 0.0) {
+		float pphase_b45 = 0.5 + 0.5 * (phase_x_frac - phase_y_frac);
+
+		float temp_interp45Deg[7];
+		temp_interp45Deg[1] = mix(p[2][1], p[1][2], pphase_b45);
+		temp_interp45Deg[3] = mix(p[3][2], p[2][3], pphase_b45);
+		temp_interp45Deg[5] = mix(p[4][3], p[3][4], pphase_b45);
+
+		float pb45 = pphase_b45 - 0.5;
+		float a = (pb45 >= 0.0) ? p[0][2] : p[2][0];
+		float b = (pb45 >= 0.0) ? p[1][3] : p[3][1];
+		float c = (pb45 >= 0.0) ? p[2][4] : p[4][2];
+		float d = (pb45 >= 0.0) ? p[3][5] : p[5][3];
+		temp_interp45Deg[0] = mix(p[1][1], a, abs(pb45));
+		temp_interp45Deg[2] = mix(p[2][2], b, abs(pb45));
+		temp_interp45Deg[4] = mix(p[3][3], c, abs(pb45));
+		temp_interp45Deg[6] = mix(p[4][4], d, abs(pb45));
+
+		float interp45Deg[6];
+		float pphase_p45 = phase_x_frac + phase_y_frac;
+		if (pphase_p45 >= 1.0) {
+			for (int i = 0; i < 6; i++) {
+				interp45Deg[i] = temp_interp45Deg[i + 1];
+			}
+			pphase_p45 = pphase_p45 - 1.0;
+		} else {
+			for (int i = 0; i < 6; i++) {
+				interp45Deg[i] = temp_interp45Deg[i];
+			}
+		}
+		f += EvalPoly6(interp45Deg, int(pphase_p45 * 64.0)) * w.z;
+	}
+
+	if (w.w > 0.0) {
+		float pphase_b135 = 0.5 * (phase_x_frac + phase_y_frac);
+
+		float temp_interp135Deg[7];
+		temp_interp135Deg[1] = mix(p[3][1], p[4][2], pphase_b135);
+		temp_interp135Deg[3] = mix(p[2][2], p[3][3], pphase_b135);
+		temp_interp135Deg[5] = mix(p[1][3], p[2][4], pphase_b135);
+
+		float pb135 = pphase_b135 - 0.5;
+		float a = (pb135 >= 0.0) ? p[5][2] : p[3][0];
+		float b = (pb135 >= 0.0) ? p[4][3] : p[2][1];
+		float c = (pb135 >= 0.0) ? p[3][4] : p[1][2];
+		float d = (pb135 >= 0.0) ? p[2][5] : p[0][3];
+		temp_interp135Deg[0] = mix(p[4][1], a, abs(pb135));
+		temp_interp135Deg[2] = mix(p[3][2], b, abs(pb135));
+		temp_interp135Deg[4] = mix(p[2][3], c, abs(pb135));
+		temp_interp135Deg[6] = mix(p[1][4], d, abs(pb135));
+
+		float interp135Deg[6];
+		float pphase_p135 = 1.0 + (phase_x_frac - phase_y_frac);
+		if (pphase_p135 >= 1.0) {
+			for (int i = 0; i < 6; ++i) {
+				interp135Deg[i] = temp_interp135Deg[i + 1];
+			}
+			pphase_p135 = pphase_p135 - 1.0;
+		} else {
+			for (int i = 0; i < 6; ++i) {
+				interp135Deg[i] = temp_interp135Deg[i];
+			}
+		}
+		f += EvalPoly6(interp135Deg, int(pphase_p135 * 64.0)) * w.w;
+	}
+
+	return f;
+}
+
+)NIS"
+R"NIS(void hook() {
+
+	ivec2 blockIdx = ivec2(gl_WorkGroupID.xy);
+	uint threadIdx = gl_LocalInvocationIndex;
+
+	float kScaleX = HOOKED_size.x / target_size.x;
+	float kScaleY = HOOKED_size.y / target_size.y;
+
+	int dstBlockX = NIS_BLOCK_WIDTH * blockIdx.x;
+	int dstBlockY = NIS_BLOCK_HEIGHT * blockIdx.y;
+
+	// Calculate source block bounds
+	int srcBlockStartX = int(floor((float(dstBlockX) + 0.5) * kScaleX - 0.5));
+	int srcBlockStartY = int(floor((float(dstBlockY) + 0.5) * kScaleY - 0.5));
+	int srcBlockEndX = int(ceil((float(dstBlockX + NIS_BLOCK_WIDTH) + 0.5) * kScaleX - 0.5));
+	int srcBlockEndY = int(ceil((float(dstBlockY + NIS_BLOCK_HEIGHT) + 0.5) * kScaleY - 0.5));
+
+	int numTilePixelsX = srcBlockEndX - srcBlockStartX + kSupportSize - 1;
+	int numTilePixelsY = srcBlockEndY - srcBlockStartY + kSupportSize - 1;
+
+	numTilePixelsX += numTilePixelsX & 1;
+	numTilePixelsY += numTilePixelsY & 1;
+	int numTilePixels = numTilePixelsX * numTilePixelsY;
+
+	int numEdgeMapPixelsX = numTilePixelsX - kSupportSize + 2;
+	int numEdgeMapPixelsY = numTilePixelsY - kSupportSize + 2;
+	int numEdgeMapPixels = numEdgeMapPixelsX * numEdgeMapPixelsY;
+
+	// Load luma tile into shared memory
+	// Shift by -2.0 to center the 6-tap filter support (filter taps at -2.5, -1.5, -0.5, 0.5, 1.5, 2.5)
+	for (uint i = threadIdx * 2u; i < uint(numTilePixels) >> 1; i += NIS_THREAD_GROUP_SIZE * 2u) {
+		uint py = (i / uint(numTilePixelsX)) * 2u;
+		uint px = i % uint(numTilePixelsX);
+
+		float kShift = -2.0;  // Center of 6-tap filter
+		float srcX = float(srcBlockStartX) + float(px) + kShift;
+		float srcY = float(srcBlockStartY) + float(py) + kShift;
+
+		float p[2][2];
+#ifdef HOOKED_gather
+		{
+			float ksrcX = (float(srcBlockStartX) + float(px) + kShift + 0.5) * HOOKED_pt.x;
+			float ksrcY = (float(srcBlockStartY) + float(py) + kShift + 0.5) * HOOKED_pt.y;
+			vec4 sr = HOOKED_gather(vec2(ksrcX, ksrcY), 0);
+			vec4 sg = HOOKED_gather(vec2(ksrcX, ksrcY), 1);
+			vec4 sb = HOOKED_gather(vec2(ksrcX, ksrcY), 2);
+
+			p[0][0] = getY(vec3(sr.w, sg.w, sb.w));
+			p[0][1] = getY(vec3(sr.z, sg.z, sb.z));
+			p[1][0] = getY(vec3(sr.x, sg.x, sb.x));
+			p[1][1] = getY(vec3(sr.y, sg.y, sb.y));
+		}
+#else
+		for (int j = 0; j < 2; j++) {
+			for (int k = 0; k < 2; k++) {
+				// Convert to normalized texture coordinates with 0.5 texel center offset
+				float tx = (srcX + float(k) + 0.5) * HOOKED_pt.x;
+				float ty = (srcY + float(j) + 0.5) * HOOKED_pt.y;
+				vec4 px_color = HOOKED_tex(vec2(tx, ty));
+				p[j][k] = getY(px_color.rgb);
+			}
+		}
+#endif
+		uint idx = py * uint(kTilePitch) + px;
+		shPixelsY[idx] = p[0][0];
+		shPixelsY[idx + 1u] = p[0][1];
+		shPixelsY[idx + uint(kTilePitch)] = p[1][0];
+		shPixelsY[idx + uint(kTilePitch) + 1u] = p[1][1];
+	}
+
+	barrier();
+
+	// Compute edge map
+	for (uint i = threadIdx * 2u; i < uint(numEdgeMapPixels) >> 1; i += NIS_THREAD_GROUP_SIZE * 2u) {
+		uint py = (i / uint(numEdgeMapPixelsX)) * 2u;
+		uint px = i % uint(numEdgeMapPixelsX);
+
+		uint edgeMapIdx = py * uint(kEdgeMapPitch) + px;
+		uint tileCornerIdx = (py + 1u) * uint(kTilePitch) + px + 1u;
+
+		float p[4][4];
+		for (int j = 0; j < 4; j++) {
+			for (int k = 0; k < 4; k++) {
+				p[j][k] = shPixelsY[tileCornerIdx + uint(j) * uint(kTilePitch) + uint(k)];
+			}
+		}
+
+		shEdgeMap[edgeMapIdx] = GetEdgeMap(p, 0, 0);
+		shEdgeMap[edgeMapIdx + 1u] = GetEdgeMap(p, 0, 1);
+		shEdgeMap[edgeMapIdx + uint(kEdgeMapPitch)] = GetEdgeMap(p, 1, 0);
+		shEdgeMap[edgeMapIdx + uint(kEdgeMapPitch) + 1u] = GetEdgeMap(p, 1, 1);
+	}
+
+	LoadFilterBanksSh(int(threadIdx));
+	barrier();
+
+	ivec2 pos = ivec2(uint(threadIdx) % uint(NIS_BLOCK_WIDTH), uint(threadIdx) / uint(NIS_BLOCK_WIDTH));
+	int dstX = dstBlockX + pos.x;
+	float srcX = (0.5 + float(dstX)) * kScaleX - 0.5;
+	int px_pos = int(floor(srcX) - float(srcBlockStartX));
+	float fx = srcX - floor(srcX);
+	int fx_int = int(fx * float(kPhaseCount));
+
+	for (int k = 0; k < NIS_BLOCK_WIDTH * NIS_BLOCK_HEIGHT / NIS_THREAD_GROUP_SIZE; ++k) {
+		int dstY = dstBlockY + pos.y + k * (NIS_THREAD_GROUP_SIZE / NIS_BLOCK_WIDTH);
+		float srcY = (0.5 + float(dstY)) * kScaleY - 0.5;
+
+		int py_pos = int(floor(srcY) - float(srcBlockStartY));
+		float fy = srcY - floor(srcY);
+		int fy_int = int(fy * float(kPhaseCount));
+
+		int startEdgeMapIdx = py_pos * kEdgeMapPitch + px_pos;
+		vec4 edge[2][2];
+		for (int i = 0; i < 2; i++) {
+			for (int j = 0; j < 2; j++) {
+				edge[i][j] = shEdgeMap[startEdgeMapIdx + i * kEdgeMapPitch + j];
+			}
+		}
+		vec4 w = GetInterpEdgeMap(edge, fx, fy);
+
+		int startTileIdx = py_pos * kTilePitch + px_pos;
+		float p[6][6];
+		for (int i = 0; i < 6; ++i) {
+			for (int j = 0; j < 6; ++j) {
+				p[i][j] = shPixelsY[startTileIdx + i * kTilePitch + j];
+			}
+		}
+
+		float baseWeight = 1.0 - w.x - w.y - w.z - w.w;
+
+		float opY = 0.0;
+		opY += FilterNormal(p, fx_int, fy_int) * baseWeight;
+		opY += AddDirFilters(p, fx, fy, fx_int, fy_int, w);
+
+		// Sample the source at the corresponding position
+		float srcTexX = (srcX + 0.5) * HOOKED_pt.x;
+		float srcTexY = (srcY + 0.5) * HOOKED_pt.y;
+		ivec2 dstCoord = ivec2(dstX, dstY);
+
+		if (dstX >= int(target_size.x) || dstY >= int(target_size.y)) {
+			continue;
+		}
+
+		vec4 op = HOOKED_tex(vec2(srcTexX, srcTexY));
+		float y = getY(op.rgb);
+
+#if NIS_HDR_MODE == 1
+		float kEps = 1e-4;
+		float opYN = max(opY, 0.0) / kHDRCompressionFactor;
+		float corr = (opYN * opYN + kEps) / (max(getYLinear(op.rgb), 0.0) + kEps);
+		op.rgb *= corr;
+#else
+		float corr = opY - y;
+		op.rgb += corr;
+#endif
+
+		op = clamp(op, 0.0, 1.0);
+		imageStore(out_image, dstCoord, op);
+	}
+
+}
+
+)NIS"
+R"NIS(//!TEXTURE coef_scaler_fp16
+//!SIZE 2 64
+//!FORMAT rgba16hf
+//!FILTER NEAREST
+00000000003c00000000000000000000
+f01981a2003cc222f79a000000000000
+741e60a6fd3be326f79e000000000000
+81209fa8f73b502946a1191000000000
+fe2111aaf23b322b45a3191000000000
+45235fabeb3b902ca2a4191000000000
+402450ace03b982da2a5191400000000
+c324e0acd43ba82ec2a6251600000000
+3f2571adc83bb82fe3a7191800000000
+c325f0adb83b6c3081a8ea1800000000
+1e2670aea93bfc3012a9f01900000000
+8126e0ae973b90319fa9f71a00000000
+c22648af833b2c323faa811c00000000
+1e279faf6d3bc832e0aa051d00000000
+5f27f8af563b643370ab0b1e00000000
+802724b03f3b043408ac741e00000000
+c22744b0243b563458ac7a1f00000000
+e32760b0083baa34a9ac402000000000
+e3277cb0ed3afe34f7acc32000000000
+022890b0ce3a543548ad462100000000
+0228a0b0af3aaa3598adbc2100000000
+0228acb08e3a0236e8ad3f2200000000
+0228b4b06b3a583630ae042300000000
+e327bcb0493ab23681ae7a2300000000
+c227bcb0253a0a37c9aefd2300000000
+a127bcb0013a623711af402400000000
+8027b4b0da39ba3757afa22400000000
+5f27acb0b2390a3899afdd2400000000
+1e27a0b08b393638d9af1f2500000000
+fd2694b06139623808b0812500000000
+c22684b039398e3828b0c32500000000
+812670b00f39b93840b0fe2500000000
+3f2658b0e438e43858b03f2600000000
+fe2540b0b9380f3970b0812600000000
+c32528b08e38393984b0c22600000000
+812508b06238613994b0fd2600000000
+1f25d9af36388b39a0b01e2700000000
+dd2499af0a38b239acb05f2700000000
+a22457afba37da39b4b0802700000000
+402411af6237013abcb0a12700000000
+fd23c9ae0a37253abcb0c22700000000
+7a2381aeb236493abcb0e32700000000
+042330ae58366b3ab4b0022800000000
+3f22e8ad02368e3aacb0022800000000
+bc2198adaa35af3aa0b0022800000000
+462148ad5435ce3a90b0022800000000
+c320f7acfe34ed3a7cb0e32700000000
+4020a9acaa34083b60b0e32700000000
+7a1f58ac5634243b44b0c22700000000
+741e08ac04343f3b24b0802700000000
+0b1e70ab6433563bf8af5f2700000000
+051de0aac8326d3b9faf1e2700000000
+811c3faa2c32833b48afc22600000000
+f71a9fa99031973be0ae812600000000
+f01912a9fc30a93b70ae1e2600000000
+ea1881a86c30b83bf0adc32500000000
+1918e3a7b82fc83b71ad3f2500000000
+2516c2a6a82ed43be0acc32400000000
+1914a2a5982de03b50ac402400000000
+1910a2a4902ceb3b5fab452300000000
+191045a3322bf23b11aafe2100000000
+191046a15029f73b9fa8812000000000
+0000f79ee326fd3b60a6741e00000000
+0000f79ac222003c81a2f01900000000
+
+)NIS"
+R"NIS(//!TEXTURE coef_usm_fp16
+//!SIZE 2 64
+//!FORMAT rgba16hf
+//!FILTER NEAREST
+0000cdb8cd3ccdb80000000000000000
+f019deb8cb3cb9b8f099000000000000
+051debb8c83ca2b8f79e191000000000
+7a1ff5b8c23c87b846a1000000000000
+c320fdb8b93c69b8bba3000000000000
+bc2103b9ae3c48b8fea4191000000000
+3f2204b9a23c25b8a1a6191000000000
+452307b9953c01b80fa8191000000000
+fd2303b9823caab7f1a8191000000000
+4024fdb8703c50b7d0a9191400000000
+8124f3b85a3cf4b6cfaa191400000000
+a224e9b8433c90b6dfab251600000000
+dd24dbb8293c26b678ac251600000000
+fe24ceb8103cb8b518ad191800000000
+1f25beb8ea3b42b5bfadea1800000000
+1f25a8b8aa3bc8b468aef01900000000
+1f2595b86f3b4eb411aff71a00000000
+1f257fb82e3b94b3d9affd1b00000000
+3f2566b8ea3a8cb24cb0811c00000000
+1f254cb8a43a78b1b0b0051d00000000
+fe2431b85b3a60b014b1881d00000000
+fe2416b8143a89ae84b10b1e00000000
+dd24f2b7c93927acf8b1741e00000000
+c324b6b77a395fa764b2f71e00000000
+c32478b72b39c320dcb27a1f00000000
+812436b7d838222a54b3402000000000
+6124feb68e387f2dd4b3812000000000
+1f24b8b63a38043028b4052100000000
+1f247ab6d0374c3168b4462100000000
+bb2338b632378832a8b47a2100000000
+4523f0b58436d433e8b4fe2100000000
+0423b0b5e03590342ab53f2200000000
+c2226eb5383538356eb5c22200000000
+3f222ab59034e035b0b5042300000000
+fe21e8b4d4338436f0b5452300000000
+7a21a8b48832323738b6bb2300000000
+462168b44c31d0377ab61f2400000000
+052128b404303a38b8b61f2400000000
+8120d4b37f2d8e38feb6612400000000
+402054b3222ad83836b7812400000000
+7a1fdcb2c3202b3978b7c32400000000
+f71e64b25fa77a39b6b7c32400000000
+741ef8b127acc939f2b7dd2400000000
+0b1e84b189ae143a16b8fe2400000000
+881d14b160b05b3a31b8fe2400000000
+051db0b078b1a43a4cb81f2500000000
+811c4cb08cb2ea3a66b83f2500000000
+fd1bd9af94b32e3b7fb81f2500000000
+f71a11af4eb46f3b95b81f2500000000
+f01968aec8b4aa3ba8b81f2500000000
+ea18bfad42b5ea3bbeb81f2500000000
+191818adb8b5103cceb8fe2400000000
+251678ac26b6293cdbb8dd2400000000
+2516dfab90b6433ce9b8a22400000000
+1914cfaaf4b65a3cf3b8812400000000
+1914d0a950b7703cfdb8402400000000
+1910f1a8aab7823c03b9fd2300000000
+19100fa801b8953c07b9452300000000
+1910a1a625b8a23c04b93f2200000000
+1910fea448b8ae3c03b9bc2100000000
+0000bba369b8b93cfdb8c32000000000
+000046a187b8c23cf5b87a1f00000000
+1910f79ea2b8c83cebb8051d00000000
+0000f099b9b8cb3cdeb8f01900000000
+
+)NIS"
+R"NIS(//!TEXTURE coef_scaler
+//!SIZE 2 64
+//!FORMAT rgba32f
+//!FILTER NEAREST
+00000000000000000000803f0000000000000000000000000000000000000000
+ed0d3e3ba91350bc0000803fd044583c89d25ebb000000000000000000000000
+3b70ce3b16fbcbbcb29d7f3f645ddc3c89d2debb000000000000000000000000
+e02d103c98dd13bda4df7e3fe7fb293d55c128bc6f12033a0000000000000000
+5bb13f3c812642bd5b427e3ff931663d1ea768bc6f12033a0000000000000000
+1ea7683cfaed6bbdfb5c7d3fbc05923d744694bc6f12033a0000000000000000
+b9fc873c03098abda3017c3fc5feb23d5839b4bc6f12833a0000000000000000
+075f983cbf0e9cbdfa7e7a3ff4fdd43dd044d8bca69bc43a0000000000000000
+9eefa73c7b14aebdde02793f22fdf63d4850fcbc6f12033b0000000000000000
+ec51b83ced0dbebd22fd763f4d840d3ee02d10bd52491d3b0000000000000000
+efc9c33c5f07cebdb81e753f098a1f3e9c3322bded0d3e3b0000000000000000
+a913d03c88f4dbbd01de723fa1f8313e7dd033bd89d25e3b0000000000000000
+d044d83cf90fe9bd4e62703f9487453e82e247bde02d903b0000000000000000
+d3bce33cb3eaf3bd849e6d3f50fc583e88f45bbd2e90a03b0000000000000000
+faedeb3cdbf9febd83c06a3f448b6c3e44fa6dbdca54c13b0000000000000000
+8e06f03c6f8104be82e2673f1283803e250681bd3b70ce3b0000000000000000
+b537f83ccc7f08be6f81643f83c08a3e280f8bbdd734ef3b0000000000000000
+4850fc3c16fb0bbe97ff603f7d3f953e2b1895bdb9fc073c0000000000000000
+4850fc3c60760fbe849e5d3f77be9f3ec0ec9ebd075f183c0000000000000000
+6e34003dbc0512beecc0593ffa7eaa3ec3f5a8bd55c1283c0000000000000000
+6e34003dcff713bec6dc553f7d3fb53ec5feb2bd3480373c0000000000000000
+6e34003d068115bea5bd513f8941c03ec807bdbd82e2473c0000000000000000
+6e34003d2b8716befb5c4d3f0c02cb3ea60ac6bdf775603c0000000000000000
+4850fc3c197317be151d493fa245d63ea913d0bdd7346f3c0000000000000000
+b537f83c197317be34a2443f933ae13e8716d9bd24977f3c0000000000000000
+211ff43c197317bec520403f9f3cec3e6519e2bdb9fc873c0000000000000000
+8e06f03c2b8716be083d3b3fab3ef73ed5e7eabd7446943c0000000000000000
+faedeb3c068115be143f363f2041013ffc18f3bde3a59b3c0000000000000000
+d3bce33ccff713bee561313f27c2063fb515fbbd0ad7a33c0000000000000000
+40a4df3cce8812be68222c3f2d430c3f250601bec520b03c0000000000000000
+d044d83c857c10bee71d273fa5bd113f810405beec51b83c0000000000000000
+a913d03c5f070ebe6ade213fe71d173fb9fc07be5bb1bf3c0000000000000000
+82e2c73cf1f40abe287e1c3f287e1c3ff1f40abe82e2c73c0000000000000000
+5bb1bf3cb9fc07bee71d173f6ade213f5f070ebea913d03c0000000000000000
+ec51b83c810405bea5bd113fe71d273f857c10bed044d83c0000000000000000
+c520b03c250601be2d430c3f68222c3fce8812be40a4df3c0000000000000000
+0ad7a33cb515fbbd27c2063fe561313fcff713bed3bce33c0000000000000000
+e3a59b3cfc18f3bd2041013f143f363f068115befaedeb3c0000000000000000
+7446943cd5e7eabdab3ef73e083d3b3f2b8716be8e06f03c0000000000000000
+b9fc873c6519e2bd9f3cec3ec520403f197317be211ff43c0000000000000000
+24977f3c8716d9bd933ae13e34a2443f197317beb537f83c0000000000000000
+d7346f3ca913d0bda245d63e151d493f197317be4850fc3c0000000000000000
+f775603ca60ac6bd0c02cb3efb5c4d3f2b8716be6e34003d0000000000000000
+82e2473cc807bdbd8941c03ea5bd513f068115be6e34003d0000000000000000
+3480373cc5feb2bd7d3fb53ec6dc553fcff713be6e34003d0000000000000000
+55c1283cc3f5a8bdfa7eaa3eecc0593fbc0512be6e34003d0000000000000000
+075f183cc0ec9ebd77be9f3e849e5d3f60760fbe4850fc3c0000000000000000
+b9fc073c2b1895bd7d3f953e97ff603f16fb0bbe4850fc3c0000000000000000
+d734ef3b280f8bbd83c08a3e6f81643fcc7f08beb537f83c0000000000000000
+3b70ce3b250681bd1283803e82e2673f6f8104be8e06f03c0000000000000000
+ca54c13b44fa6dbd448b6c3e83c06a3fdbf9febdfaedeb3c0000000000000000
+2e90a03b88f45bbd50fc583e849e6d3fb3eaf3bdd3bce33c0000000000000000
+e02d903b82e247bd9487453e4e62703ff90fe9bdd044d83c0000000000000000
+89d25e3b7dd033bda1f8313e01de723f88f4dbbda913d03c0000000000000000
+ed0d3e3b9c3322bd098a1f3eb81e753f5f07cebdefc9c33c0000000000000000
+52491d3be02d10bd4d840d3e22fd763fed0dbebdec51b83c0000000000000000
+6f12033b4850fcbc22fdf63dde02793f7b14aebd9eefa73c0000000000000000
+a69bc43ad044d8bcf4fdd43dfa7e7a3fbf0e9cbd075f983c0000000000000000
+6f12833a5839b4bcc5feb23da3017c3f03098abdb9fc873c0000000000000000
+6f12033a744694bcbc05923dfb5c7d3ffaed6bbd1ea7683c0000000000000000
+6f12033a1ea768bcf931663d5b427e3f812642bd5bb13f3c0000000000000000
+6f12033a55c128bce7fb293da4df7e3f98dd13bde02d103c0000000000000000
+0000000089d2debb645ddc3cb29d7f3f16fbcbbc3b70ce3b0000000000000000
+0000000089d25ebbd044583c0000803fa91350bced0d3e3b0000000000000000
+
+)NIS"
+R"NIS(//!TEXTURE coef_usm
+//!SIZE 2 64
+//!FORMAT rgba32f
+//!FILTER NEAREST
+0000000027a019bf27a0993f27a019bf00000000000000000000000000000000
+ed0d3e3b1ac01bbf006f993fe71d17bfed0d3ebb000000000000000000000000
+2e90a03bfb5c1dbff90f993fe63f14bf89d2debb6f12033a0000000000000000
+d734ef3b1b9e1ebf2731983fd3de10bf55c128bc000000000000000000000000
+075f183cb29d1fbfcb10973fff210dbffe6577bc000000000000000000000000
+3480373c4e6220bf48bf953fde0209bf77be9fbc6f12033a0000000000000000
+82e2473c128320bfe63f943f34a204bf3d2cd4bc6f12033a0000000000000000
+1ea7683cd3de20bfbe9f923fc52000bfdcd701bd6f12033a0000000000000000
+24977f3c4e6220bfa54e903f7d3ff5be091b1ebd6f12033a0000000000000000
+b9fc873cb29d1fbf6ff08d3fe7fbe9be5af539bd6f12833a0000000000000000
+e02d903c20631ebf4f408b3fe483debe3ee859bd6f12833a0000000000000000
+7446943cff211dbf696f883fbc05d2be6de77bbda69bc43a0000000000000000
+e3a59b3ccc5d1bbf1b2f853ff8c2c4be4df38ebda69bc43a0000000000000000
+77be9f3cecc019bf910f823f22fdb6be5305a3bd6f12033b0000000000000000
+0ad7a33cbec117bfc4427d3f423ea8be10e9b7bd52491d3b0000000000000000
+0ad7a33cf4fd14bf7d3f753f50fc98be3b01cdbded0d3e3b0000000000000000
+0ad7a33c05a312bf0de06d3f5eba89be6519e2bd89d25e3b0000000000000000
+0ad7a33c3bdf0fbf8fc2653fb37b72beb515fbbd24977f3b0000000000000000
+9eefa73cb1bf0cbfc4425d3faa8251bef08509bee02d903b0000000000000000
+0ad7a33c637f09bf6f81543f69002fbe190416be2e90a03b0000000000000000
+77be9f3c4f1e06bfcc5d4b3f16fb0bbe418222be7cf2b03b0000000000000000
+77be9f3c3cbd02bf4182423fce19d1bda08930beca54c13b0000000000000000
+e3a59b3c5b42febe151d393f4bea84bddbf93ebe3b70ce3b0000000000000000
+075f983c99bbf6bef2412f3ffaedebbc287e4cbe89d2de3b0000000000000000
+075f983c6900efbe4260253f075f183cac8b5bbed734ef3b0000000000000000
+e02d903c27c2e6be0c021b3fca32443dfa7e6abeb9fc073c0000000000000000
+4d158c3c77bedfbea5bd113f57ecaf3d6c787abee02d103c0000000000000000
+26e4833c22fdd6beab3e073f1283003e810485be2e90203c0000000000000000
+26e4833cf241cfbe7502fa3ed578293e3b018dbe55c1283c0000000000000000
+fe65773cb003c7be143fe63e97ff503ef4fd94be0e4f2f3c0000000000000000
+1ea7683cd200bebe857cd03e6c787a3eadfa9cbe5bb13f3c0000000000000000
+f775603c1904b6bea301bc3ebc05923e0b46a5be82e2473c0000000000000000
+d044583cd6c5adbeb003a73eb003a73ed6c5adbed044583c0000000000000000
+82e2473c0b46a5bebc05923ea301bc3e1904b6bef775603c0000000000000000
+5bb13f3cadfa9cbe6c787a3e857cd03ed200bebe1ea7683c0000000000000000
+0e4f2f3cf4fd94be97ff503e143fe63eb003c7befe65773c0000000000000000
+55c1283c3b018dbed578293e7502fa3ef241cfbe26e4833c0000000000000000
+2e90203c810485be1283003eab3e073f22fdd6be26e4833c0000000000000000
+e02d103c6c787abe57ecaf3da5bd113f77bedfbe4d158c3c0000000000000000
+b9fc073cfa7e6abeca32443d0c021b3f27c2e6bee02d903c0000000000000000
+d734ef3bac8b5bbe075f183c4260253f6900efbe075f983c0000000000000000
+89d2de3b287e4cbefaedebbcf2412f3f99bbf6be075f983c0000000000000000
+3b70ce3bdbf93ebe4bea84bd151d393f5b42febee3a59b3c0000000000000000
+ca54c13ba08930bece19d1bd4182423f3cbd02bf77be9f3c0000000000000000
+7cf2b03b418222be16fb0bbecc5d4b3f4f1e06bf77be9f3c0000000000000000
+2e90a03b190416be69002fbe6f81543f637f09bf0ad7a33c0000000000000000
+e02d903bf08509beaa8251bec4425d3fb1bf0cbf9eefa73c0000000000000000
+24977f3bb515fbbdb37b72be8fc2653f3bdf0fbf0ad7a33c0000000000000000
+89d25e3b6519e2bd5eba89be0de06d3f05a312bf0ad7a33c0000000000000000
+ed0d3e3b3b01cdbd50fc98be7d3f753ff4fd14bf0ad7a33c0000000000000000
+52491d3b10e9b7bd423ea8bec4427d3fbec117bf0ad7a33c0000000000000000
+6f12033b5305a3bd22fdb6be910f823fecc019bf77be9f3c0000000000000000
+a69bc43a4df38ebdf8c2c4be1b2f853fcc5d1bbfe3a59b3c0000000000000000
+a69bc43a6de77bbdbc05d2be696f883fff211dbf7446943c0000000000000000
+6f12833a3ee859bde483debe4f408b3f20631ebfe02d903c0000000000000000
+6f12833a5af539bde7fbe9be6ff08d3fb29d1fbfb9fc873c0000000000000000
+6f12033a091b1ebd7d3ff5bea54e903f4e6220bf24977f3c0000000000000000
+6f12033adcd701bdc52000bfbe9f923fd3de20bf1ea7683c0000000000000000
+6f12033a3d2cd4bc34a204bfe63f943f128320bf82e2473c0000000000000000
+6f12033a77be9fbcde0209bf48bf953f4e6220bf3480373c0000000000000000
+00000000fe6577bcff210dbfcb10973fb29d1fbf075f183c0000000000000000
+0000000055c128bcd3de10bf2731983f1b9e1ebfd734ef3b0000000000000000
+6f12033a89d2debbe63f14bff90f993ffb5c1dbf2e90a03b0000000000000000
+00000000ed0d3ebbe71d17bf006f993f1ac01bbfed0d3e3b0000000000000000
+
+
+)NIS";
 void QmlMainWindow::setRefreshRate(double hz)
 {
+    labHz.store(qRound(hz));
+    if (hz < 239.0 && (labRequest.load() & 16)) {
+        labRequest.store((labRequest.load() & ~16) | 8);
+        emit frameGenStatsChanged();
+    }
     bool ok = hz <= 0.0 || std::fabs(hz - 60.0) <= 0.5;
 #ifdef Q_OS_MACOS
     ok = ok || std::fabs(hz - 120.0) <= 0.6; // vblank pacing: every 2nd refresh
@@ -6980,8 +7902,219 @@ void QmlMainWindow::setRefreshRate(double hz)
             .arg(qRound(hz)), 12000);
 }
 
+QVariantMap QmlMainWindow::labStatus() const
+{
+    const int flags = labRequest.load();
+    const int current = labApplied.load();
+    const int shown = current < 0 ? flags : current;
+    const auto name = [this](int bits) -> QString {
+        switch (bits & 3) {
+        case 1: return QStringLiteral("Compute");
+        case 2: return labOFA ? QStringLiteral("OFA Enhanced") : QStringLiteral("Compute Enhanced");
+        default: return labOFA ? QStringLiteral("OFA Original") : QStringLiteral("Compute");
+        }
+    };
+    QVariantList history;
+    const unsigned cursor = labCursor.load();
+    if (labVisible.load()) for (unsigned i = 0; i < 96; ++i)
+        history.append(labHistory[(cursor + i) % 96].load() / 1000.0);
+    bool vsr = false;
+#ifdef Q_OS_WIN
+    vsr = vsrRequested.load();
+#endif
+    return {
+        {"available", frame_interp != nullptr}, {"ofa", labOFA},
+        {"mode", flags & 3}, {"guard", bool(flags & 4)}, {"multiplier", flags & 16 ? 8 : flags & 8 ? 4 : 2},
+        {"scan", labScan}, {"scanning", labScanning}, {"scale", labScale.load()}, {"hz", labHz.load()}, {"clockMode", labClock.load()},
+        {"dwm", labPeriod.load() > 0 ? 1000000.0 / labPeriod.load() : 0.0},
+        {"history", history}, {"present", labPresent.load()/100.0}, {"tail", labTail.load()/1000.0},
+        {"late", labLate.load()}, {"drain", labDrain.load()}, {"loss", labLoss.load()},
+        {"fast", labFast.load()}, {"latency", labLatency.load()/1000.0},
+        {"vsr", vsr}, {"spatial", spatialFilterName()}, {"requested", name(flags)},
+        {"pending", frame_interp && current != flags},
+        {"active", name(shown) + (shown & 16 ? QStringLiteral(" 8x") : shown & 8 ? QStringLiteral(" 4x") : QStringLiteral(" 2x"))
+                  + (shown & 4 ? QStringLiteral(" +") : QString())},
+        {"fps", frameGenOutputFps()}, {"real", fgScheduledReal()}, {"generated", frameGenMidFps()},
+        {"p95", fgGap95()}, {"gpu", labGpuUs.load() / 1000.0}, {"bad", labBad.load() / 10.0},
+        {"poor", labPoor.load()}, {"samples", labSamples.load()}, {"quality", labQuality.load()}
+    };
+}
+
+void QmlMainWindow::labAction(int key)
+{
+#ifdef Q_OS_WIN
+    if (key == 10) { emit labRequested(); return; }
+    if (!backend || !backend->qmlSettings()) return;
+    auto *prefs = backend->qmlSettings();
+    int flags = labRequest.load();
+    QString notice;
+    if (key == 41) {
+        if (labScanning) return;
+        const QString path = qEnvironmentVariable("ProgramFiles") + QStringLiteral("/NVIDIA Corporation/FrameViewSDK/bin/PresentMon_x64.exe");
+        if (!QFile::exists(path)) {
+            labScan = tr("PresentMon missing");
+            emit frameGenStatsChanged();
+            return;
+        }
+        labScanning = true;
+        labScan = QStringLiteral("20 s…");
+        auto *pm = new QProcess(this);
+        connect(pm, &QProcess::errorOccurred, this, [this, pm](QProcess::ProcessError e) {
+            if (e != QProcess::FailedToStart) return;
+            labScanning = false;
+            labScan = tr("PresentMon unavailable");
+            qCWarning(chiakiGui) << "[display probe]" << pm->errorString();
+            pm->deleteLater();
+            emit frameGenStatsChanged();
+        });
+        connect(pm, &QProcess::finished, this, [this, pm](int code, QProcess::ExitStatus) {
+            labScanning = false;
+            const auto lines = pm->readAllStandardOutput().split('\n');
+            const auto err = pm->readAllStandardError().left(256);
+            pm->deleteLater();
+            QHash<QByteArray, std::vector<float>> timings;
+            int idx = -1, chain = -1, dropped = -1;
+            for (auto line : lines) {
+                auto cells = line.trimmed().split(',');
+                if (idx < 0) {
+                    for (auto &v : cells) v = v.trimmed().toLower();
+                    idx = int(cells.indexOf("msbetweendisplaychange"));
+                    chain = int(cells.indexOf("swapchainaddress"));
+                    dropped = int(cells.indexOf("dropped"));
+                    continue;
+                }
+                if (chain < 0 || cells.size() <= std::max(idx, std::max(chain, dropped))) continue;
+                if (dropped >= 0 && cells[dropped].toInt()) continue;
+                const float dt = cells[idx].toFloat();
+                if (dt > 0 && dt < 20000) timings[cells[chain]].push_back(dt);
+            }
+            std::vector<float> mainChain;
+            for (const auto &v : timings) if (v.size() > mainChain.size()) mainChain = v;
+            if (mainChain.size() >= 60 && code == 0) {
+                std::sort(mainChain.begin(), mainChain.end());
+                double total = 0;
+                for (float dt : mainChain) total += dt;
+                labScan = QStringLiteral("%1 FPS · p99 %2 ms").arg(1000.0 * mainChain.size() / total, 0, 'f', 1)
+                    .arg(mainChain[(99 * mainChain.size() - 1) / 100], 0, 'f', 2);
+            } else labScan = tr("No ETW data (%1)").arg(code);
+            qCInfo(chiakiGui) << "[display probe]" << labScan << "samples" << mainChain.size() << err;
+            emit frameGenStatsChanged();
+        });
+        const QString pid = QString::number(QCoreApplication::applicationPid());
+        pm->start(path, QStringList{QStringLiteral("--process_id"), pid, QStringLiteral("--session_name"),
+            QStringLiteral("FramelaceLab_") + pid, QStringLiteral("--timed"), QStringLiteral("20"),
+            QStringLiteral("--terminate_after_timed"), QStringLiteral("--no_console_stats"),
+            QStringLiteral("--output_stdout"), QStringLiteral("--v1_metrics")});
+    } else if ((key >= 30 && key <= 34) || key == 39 || key == 40) {
+        labScale.store(key == 39 ? 5 : key == 40 ? 6 : key - 30);
+        qCInfo(chiakiGui) << "[FrameLab] base scaler" << labScale.load();
+    } else if (key == 35) {
+        labFast.store(!labFast.load());
+        qCInfo(chiakiGui) << "[FrameLab] low latency" << labFast.load();
+    } else if (key == 9) {
+        const bool enabled = !vsrRequested.load();
+        vsrRequested.store(enabled);
+        QSettings().setValue("FrameLab/vsr", enabled);
+        qCInfo(chiakiGui) << "RTX VSR requested:" << enabled;
+        notice = enabled ? tr("RTX VSR requested") : tr("RTX VSR off");
+    } else if (key == 11) {
+        prefs->setShowStreamStats(!prefs->showStreamStats());
+    } else {
+        if (!frame_interp) {
+            if (notice_overlay_widget) notice_overlay_widget->showNotice(tr("Enable Frame Generation in Video settings"), 2000);
+            return;
+        }
+        if (key == 6) {
+            int next = ((flags & 3) + 1) % 3;
+            if (!labOFA && next == 0) next = 1;
+            flags = (flags & ~3) | next;
+        } else if (key >= 20 && key <= 22) {
+            if (key == 20 && !labOFA) return;
+            flags = (flags & ~3) | (key - 20);
+        } else if (key == 38) {
+            if (labHz.load() < 239) return;
+            flags = (flags & ~8) | 16;
+        } else if (key == 7 || key == 36 || key == 37) {
+            const int mult = key == 36 ? 2 : key == 37 ? 4 : (flags & 8) ? 2 : 4;
+            prefs->setFrameGenMultiplier(mult);
+            flags = (flags & ~24) | (mult == 4 ? 8 : 0);
+        } else if (key == 8) {
+            flags ^= 4;
+        } else return;
+        labRequest.store(flags);
+        QSettings().setValue("FrameLab/profile", flags & 7);
+        notice = labStatus().value("requested").toString() + (flags & 16 ? "   8x" : flags & 8 ? "   4x" : "   2x")
+                 + (flags & 4 ? tr("   Edge guard on") : tr("   Edge guard off"));
+    }
+    emit frameGenStatsChanged();
+    if (notice_overlay_widget && !labVisible.load() && !notice.isEmpty())
+        notice_overlay_widget->showNotice(notice, 1500);
+#else
+    Q_UNUSED(key);
+#endif
+}
+
+void QmlMainWindow::applyLabMode()
+{
+#ifdef Q_OS_WIN
+    if (!frame_interp) return;
+    frame_interp->setDiagnostics(labVisible.load() || stats_overlay_active.loadAcquire() != 0);
+    const int flags = labRequest.load();
+    if (labApplied.load() == flags || fg_showing_mid || fg_has_pending_real || fg_mids_left) return;
+    const int mids = flags & 16 ? 7 : flags & 8 ? 3 : 1;
+    if (fg_mid_count != mids) {
+        fg_mid_count = mids;
+        fg_next_slot_us = 0;
+        fg_vsync_period_us = 0;
+        fg_hold_until_us = fg_hold_in_us = 0;
+        fg_drain = false;
+        fg_lag_ema_us = 0;
+        fg_behind = 0;
+        for (auto &q : fg_queue) q.slot_us = 0;
+    }
+    frame_interp->configure(static_cast<FrameInterpolator::Mode>(flags & 3), flags & 4, mids);
+    labGpuUs.store(-1);
+    labBad.store(-1);
+    labSamples.store(0);
+    labPoor.store(-1);
+    labQuality.store(frame_interp->qualityLevel());
+    fg_win_start_us = fg_win_mid = fg_win_real = 0;
+    fg_output_fps.store(0);
+    fg_mid_fps.store(0);
+    scheduledReal.store(0);
+    gap95Us.store(0);
+    gapMaxUs.store(0);
+    scheduledCount = 0;
+    lastAdvanceUs = 0;
+    meas_last_log_us = 0;
+    meas_gap_ms.clear();
+    meas_lat_ms.clear();
+    meas_presents = meas_deferred = fg_presents_skipped = 0;
+    fg_skip_next_window = true;
+    fg_lead_floor_us = 0;
+    labPresent.store(0); labTail.store(0); labLatency.store(0);
+    labLate.store(0); labDrain.store(0); labLoss.store(0);
+    for (auto &v : labHistory) v.store(0);
+    labCursor.store(0);
+    meas_last_image_us = 0;
+    fg_last_log_us = 0;
+    labApplied.store(flags);
+    qCInfo(chiakiGui) << "[FrameLab] mode" << (flags & 3) << "compute" << frame_interp->usesComputeFlow()
+                      << "multiplier" << mids + 1 << "guard" << bool(flags & 4);
+    emit frameGenStatsChanged();
+#endif
+}
+
 void QmlMainWindow::fgReset()
 {
+    fg_vblank_us = fg_vsync_period_us = 0;
+    fg_lead_us = 12000;
+    labClock.store(0); labPeriod.store(0);
+    if (labRequest.load() & 16) labRequest.store((labRequest.load() & ~16) | 8);
+    labReason = labCatch = labBehind = labLag = labOmitted = 0;
+    fg_last_log_us = 0;
+    fg_stat_mid = fg_stat_real = fg_stat_skipped = fg_stat_late = 0;
+    fg_stat_nomid = fg_stat_stream_lost = fg_stat_drained = 0;
     pl_gpu gpu = placeboGpu();
     for (auto &q : fg_queue)
         pl_unmap_avframe(gpu, &q.frame);
@@ -6996,6 +8129,7 @@ void QmlMainWindow::fgReset()
     fg_showing_mid = false;
     fg_last_due_us = 0;
     fg_last_frame_us = 0;
+    labJitterUs = 0;
     fg_tick_scheduled_us = 0;
     fg_shown_due_us = 0;
     fg_lag_ema_us = 0.0;
@@ -7011,6 +8145,16 @@ void QmlMainWindow::fgReset()
     fg_slip_slack_us = 0;
     if (frame_interp)
         frame_interp->reset();
+    scheduledCount = 0;
+    lastAdvanceUs = 0;
+    gap95Us.store(0);
+    gapMaxUs.store(0);
+    scheduledReal.store(0);
+    spatialFilter.store(0);
+    labApplied.store(-1);
+    labGpuUs.store(-1);
+    labBad.store(-1);
+    labSamples.store(0);
     fg_win_start_us = 0;
     fg_win_mid = fg_win_real = 0;
     fg_output_fps.store(0.0, std::memory_order_release);
@@ -7029,6 +8173,11 @@ void QmlMainWindow::fgUpdateOverlayStats(qint64 now_us)
         return;
     const double secs = elapsed_us / 1e6;
     fg_output_fps.store((fg_win_mid + fg_win_real) / secs, std::memory_order_release);
+    scheduledReal.store(fg_win_real / secs);
+    std::sort(scheduledGaps.begin(), scheduledGaps.begin() + scheduledCount);
+    gap95Us.store(scheduledCount ? scheduledGaps[(95 * scheduledCount - 1) / 100] : 0);
+    gapMaxUs.store(scheduledCount ? scheduledGaps[scheduledCount - 1] : 0);
+    scheduledCount = 0;
     fg_mid_fps.store(fg_win_mid / secs, std::memory_order_release);
     fg_generated_total.fetch_add(fg_win_mid, std::memory_order_acq_rel);
     fg_win_mid = fg_win_real = 0;
@@ -7087,6 +8236,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
     bool catch_up = false;
     if (fg_last_frame_us > 0) {
         const double dt_ms = (now_us - fg_last_frame_us) / 1000.0;
+        labJitterUs = lab11::jitter(labJitterUs, int(std::fabs(dt_ms - fg_interval_ms)*1000.0));
         if (dt_ms > 5.0 && dt_ms < 100.0)
             fg_interval_ms = fg_interval_ms * 0.95 + dt_ms * 0.05;
         // Real frames that did not arrive in their slot (PS5 / network side).
@@ -7116,19 +8266,46 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_next_slot_us = 0;
         fg_last_due_us = 0;
         fg_behind = 0;
-        fg_drain = true; // show this frame without a generated frame before it
+        labReason = 1; fg_drain = true; // show this frame without a generated frame before it
         fg_stat_catch_up++;
     }
 
     const qint64 interval_us = static_cast<qint64>(fg_interval_ms * 1000.0);
-    qint64 due = now_us + fg_buffer_us;
+    const qint64 delay11 = labFast.load() ? 0 : qMin<qint64>(8000, qMax<qint64>(fg_buffer_us, labJitterUs));
+    qint64 due = now_us + delay11;
     bool vs_pacing = false;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     int64_t vb = 0, per = 0;
 #ifdef Q_OS_MACOS
     vs_pacing = present_vsync_enabled && macVsyncGet(&vb, &per);
 #else
-    vs_pacing = present_vsync_enabled && render_backend == RenderBackend::Vulkan && winVsyncGet(&vb, &per);
+    vs_pacing = present_vsync_enabled && render_backend == RenderBackend::Vulkan && winVsyncGet(&vb, &per) && per > 0;
+    const int measured = vs_pacing ? int(per) : 0;
+    const double target = (stream_configured_frame_interval_ms > 0 ? stream_configured_frame_interval_ms : 1000.0/30) * 1000.0 / (fg_mid_count + 1);
+    // FIFO remains enabled. A non-integral display ratio must not accelerate the source clock.
+    if (vs_pacing) {
+        const double snapped = per * qMax(1, qRound(target / per));
+        const int screenRate = labHz.load();
+        if (std::fabs(snapped - target) > target * 0.015 ||
+            (screenRate > 0 && std::fabs(1000000.0 / per - screenRate) > 1.5))
+            vs_pacing = false;
+    }
+    const int clockMode = vs_pacing ? 1 : measured ? 2 : 0;
+    labPeriod.store(measured);
+    if (labClock.exchange(clockMode) != clockMode) {
+        qCInfo(chiakiGui) << "[FrameLab] clock" << clockMode << "DWM us" << measured << "target us" << target << "screen Hz" << labHz.load();
+        fg_next_slot_us = 0;
+        fg_lag_ema_us = 0; fg_behind = 0; fg_drain = false;
+        for (auto &q : fg_queue) q.slot_us = 0;
+    }
+    if (!vs_pacing) {
+        fg_vsync_period_us = fg_vblank_us = 0;
+        // Smooth small arrival jitter, never accumulate more than 2 ms of phase delay.
+        if (!labFast.load() && fg_last_due_us && !catch_up) {
+            const qint64 delta = fg_last_due_us + qRound64(target * (fg_mid_count + 1)) - due;
+            if (delta > 0 && delta < 6000) due += qMin<qint64>(2000, delta);
+        }
+    }
 #endif
 #endif
     // Safety net: frames keep arriving but none reaches the screen (each is
@@ -7148,7 +8325,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_push_unshown = 1;
     }
     // (With VSync pacing the slot timeline below handles backlog itself.)
-    if (fg_last_due_us > 0 && !vs_pacing)
+    if (fg_last_due_us > 0 && !vs_pacing && !labFast.load())
         due = qMax(due, fg_last_due_us + interval_us * 3 / 4);
     if (!vs_pacing && due > now_us + fg_buffer_us + interval_us) {
         // Fell too far behind (burst after a long stall): drop what is queued
@@ -7160,7 +8337,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_queue.clear();
         due = now_us + fg_buffer_us;
     }
-    while (fg_queue.size() >= 3) {
+    while (fg_queue.size() >= (labFast.load() ? 1u : 2u)) {
         pl_unmap_avframe(placeboGpu(), &fg_queue.front().frame);
         fg_queue.pop_front();
         fg_stat_skipped++;
@@ -7188,13 +8365,13 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         // sooner and a missed refresh costs 8 ms instead of 17.
         const qint64 img_us = static_cast<qint64>(qBound(4.0, fg_interval_ms / (fg_mid_count + 1), 30.0) * 1000.0);
         const qint64 step = per * qMax<qint64>(1, (img_us + per / 2) / per);
-        const qint64 ideal = snap_up(now_us + fg_buffer_us + fg_lead_us);
+        const qint64 ideal = snap_up(now_us + delay11 + fg_lead_us);
         qint64 v = ideal;
         if (fg_next_slot_us > 0 && fg_next_slot_us > now_us - 100000) {
             const qint64 next = snap_near(fg_next_slot_us);
             // Thresholds in stream frames: 2x has two images per frame (step = half), 4x four.
             const qint64 frame_step = (fg_mid_count + 1) * step;
-            if (next - ideal > frame_step + fg_slip_slack_us) {
+            if (next - ideal > (labFast.load() ? step : frame_step + fg_slip_slack_us)) {
                 // A burst after a stream stall pushed the slot timeline ahead
                 // of real time. Left alone it never comes back: every frame
                 // takes the next slot, the queue limit drops frames before they
@@ -7221,7 +8398,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
             fg_behind = 0;
         }
         if (fg_behind >= 3) {
-            fg_drain = true; // show the next real frame in its mid slot
+            labReason = 2; fg_drain = true; // show the next real frame in its mid slot
             fg_behind = 0;
         }
         slot_us = v;
@@ -7244,7 +8421,7 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
     bool advanced = false;
     constexpr qint64 slack_us = 1000; // timers fire up to ~1 ms early/late
     // One displayed image's time: half a stream frame at 2x, a quarter at 4x.
-    const qint64 half_us = static_cast<qint64>(qBound(4.0, fg_interval_ms / (fg_mid_count + 1), 30.0) * 1000.0);
+    const qint64 half_us = qRound64(qBound(4.0, (stream_configured_frame_interval_ms > 0 ? stream_configured_frame_interval_ms : fg_interval_ms) / (fg_mid_count + 1), 30.0) * 1000.0);
     // VSync pacing: the GPU work (interpolation) starts fg_lead_us before the
     // image's vblank, but the present must not go out more than one refresh
     // early or FIFO shows it on an earlier vblank. At 120 Hz the GPU needs
@@ -7284,6 +8461,13 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             continue;
         }
         if (fg_mids_left > 0) {
+            const qint64 step11 = fg_vsync_period_us > 0 ? fg_vsync_period_us : half_us;
+            const int expired = lab11::skip(now_us - fg_next_mid_due_us, step11, fg_mids_left);
+            fg_mids_left -= expired;
+            fg_mid_index += expired;
+            fg_next_mid_due_us += expired * step11;
+            labOmitted += expired;
+            if (!fg_mids_left) continue;
             // 4x: the next generated frame of this pair
             if (now_us + slack_us < fg_next_mid_due_us)
                 break;
@@ -7336,9 +8520,14 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
         const struct pl_frame *a = fg_shown.num_planes > 0 ? &fg_shown : nullptr;
         // Still interpolate when draining (keeps the interpolator's history
         // in step), but show the real frame now instead of mid + real.
+        const int expired = next.slot_us ? 0 : lab11::skip(now_us - next.due_us, half_us, fg_mid_count);
+        if (a && (expired == fg_mid_count || (next.in_us > 0 && now_us - next.in_us >= 40000))) {
+            fg_drain = true;
+            labReason = 3;
+        }
         const bool drain = fg_drain && a;
         const qint64 interp_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-        const bool interpolated = frame_interp && frame_interp->interpolate(a, &next.frame);
+        const bool interpolated = frame_interp && frame_interp->interpolate(drain ? nullptr : a, &next.frame);
         fgTimePhase(fg_t_interp_ms, interp_begin_us);
         if (interpolated && !drain) {
             fg_shown_due_us = next.due_us;
@@ -7349,12 +8538,13 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             const qint64 later_lead_us = qMin<qint64>(present_lead_us, 6000);
             fg_real_due_us = next.slot_us > 0
                 ? next.slot_us + fg_mid_count * fg_vsync_period_us - later_lead_us
-                : qMax(next.due_us, now_us) + fg_mid_count * half_us;
-            fg_mid_index = 0;
-            fg_mids_left = fg_mid_count - 1;
+                : next.due_us + fg_mid_count * half_us;
+            fg_mid_index = expired;
+            labOmitted += expired;
+            fg_mids_left = fg_mid_count - 1 - expired;
             fg_next_mid_due_us = next.slot_us > 0
                 ? next.slot_us + fg_vsync_period_us - later_lead_us
-                : qMax(next.due_us, now_us) + half_us;
+                : next.due_us + (expired + 1) * half_us;
             meas_gap_expected = next.gap;
             fg_showing_mid = true;
             fg_mid_shown_us = now_us;
@@ -7386,6 +8576,11 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             if (drain) {
                 fg_drain = false;
                 fg_stat_drained++;
+                labOmitted += fg_mid_count;
+                if (labReason == 1) ++labCatch;
+                if (labReason == 2) ++labBehind;
+                if (labReason == 3) ++labLag;
+                labReason = 0;
             } else if (a) {
                 fg_stat_nomid++;
             }
@@ -7404,6 +8599,13 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             meas_new_image = true;
         }
         advanced = true;
+    }
+    // One observation per scheduler advance, including catch-up batches.
+    // These are render-thread intervals, not display scanout timestamps.
+    if (advanced) {
+        if (lastAdvanceUs && now_us > lastAdvanceUs && scheduledCount < int(scheduledGaps.size()))
+            scheduledGaps[scheduledCount++] = now_us - lastAdvanceUs;
+        lastAdvanceUs = now_us;
     }
     fgUpdateOverlayStats(now_us);
     // Arm the next wake-up.
@@ -7459,7 +8661,8 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         const double slot_us = (stream_configured_frame_interval_ms > 0.0 ? stream_configured_frame_interval_ms : 33.333) * 1000.0 / (fg_mid_count + 1);
         const double lag_us = qMin<double>(present_us - fg_shown_due_us, 100000.0);
         fg_lag_ema_us = fg_lag_ema_us * 0.9 + lag_us * 0.1;
-        if (!fg_drain && fg_lag_ema_us > slot_us * 1.1) {
+        if (fg_vsync_period_us > 0 && !fg_drain && fg_lag_ema_us > slot_us * 1.1) {
+            labReason = 3;
             fg_drain = true;
             fg_lag_ema_us -= slot_us;
         }
@@ -7467,7 +8670,13 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     if (meas_new_image) {
         meas_new_image = false;
         if (meas_last_image_us > 0 && present_us > meas_last_image_us && meas_gap_ms.size() < 4096)
-            meas_gap_ms.push_back((present_us - meas_last_image_us) / 1000.0f);
+            {
+                const auto gap = present_us - meas_last_image_us;
+                meas_gap_ms.push_back(gap / 1000.0f);
+                const auto idx = labCursor.load();
+                labHistory[idx % 96].store(int(qMin<qint64>(gap, 1000000)));
+                labCursor.store(idx + 1);
+            }
         // VSync pacing: an image that missed its vblank although it was
         // scheduled right after the previous one means the lead was too short
         // for the GPU; add 1 ms (max 26 ms). Every 3 s without a miss: -0.25 ms,
@@ -7519,6 +8728,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
 
     if (meas_last_log_us == 0)
         meas_last_log_us = present_us;
+    const double labSeconds = (present_us - meas_last_log_us) / 1e6;
     if (present_us - meas_last_log_us < 10 * 1000000LL)
         return;
     meas_last_log_us = present_us;
@@ -7554,11 +8764,14 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     QString msg;
     {
         QDebug line(&msg);
+        labPresent.store(qRound(meas_presents * 100.0 / labSeconds));
+        labTail.store(qRound(gap_p99 * 1000.0));
+        labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lat_n=" << meas_lat_ms.size()
+             << " lab=11 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
-             << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
-             << " img_n=" << meas_gap_ms.size()
+             << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
+             << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
              << " img_gap_p50_ms=" << gap_p50 << " img_gap_p99_ms=" << gap_p99
              << " img_gap_max_ms=" << gap_max << " hitches=" << hitches << " stalls=" << stalls
              << " lost=" << lost << " slot_ms=" << expected_ms
@@ -7598,6 +8811,10 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
                  << " mid_n=" << g.mid.n << " mid_avg=" << g.mid.avg << " mid_p99=" << g.mid.p99
                  << " mid_max=" << g.mid.max;
             const FrameInterpolator::QualityStats q = frame_interp->takeQualityStats();
+            labGpuUs.store(g.mid.n > 0 && g.of.n > 0 ? qRound(1000 * g.total_avg) : -1);
+            labBad.store(q.n ? qRound(1000 * q.bad_avg) : -1);
+            labSamples.store(q.n);
+            labPoor.store(q.n ? q.poor_frames : -1);
             if (q.n)
                 line << " q_n=" << q.n << " q_bad=" << q.bad_avg << " q_hold=" << q.hold_avg
                      << " q_poor=" << q.poor_frames << " q_motion=" << q.motion_avg
@@ -7620,6 +8837,18 @@ void QmlMainWindow::fgLogStats(qint64 now_us)
         return;
     const double secs = fg_last_log_us > 0 ? (now_us - fg_last_log_us) / 1e6 : 0.0;
     fg_last_log_us = now_us;
+    if (secs <= 0) {
+        fg_stat_mid = fg_stat_real = fg_stat_skipped = fg_stat_late = 0;
+        fg_stat_drained = fg_stat_nomid = fg_stat_stream_lost = 0;
+        labCatch = labBehind = labLag = labOmitted = 0;
+        return;
+    }
+    labLate.store(int(fg_stat_late)); labDrain.store(labOmitted); labLoss.store(int(fg_stat_stream_lost));
+    qCInfo(chiakiGui) << "[FrameLab] clock=" << labClock.load() << "dwm_us=" << labPeriod.load()
+        << "screen_hz=" << labHz.load() << "omitted=" << labOmitted << "burst=" << labCatch
+        << "gui_max_us=" << labHandoffMax.exchange(0) << "pending_replaced=" << labPendingDrops.exchange(0)
+        << "decoder_lost=" << labDecoderDrops.exchange(0) << "backlog=" << labBehind << "present_lag=" << labLag << "multiplier=" << fg_mid_count+1;
+    labCatch = labBehind = labLag = labOmitted = 0;
     qCInfo(chiakiGui).nospace() << "[framegen] produced=" << frame_interp->producedFrames()
         << " failed=" << frame_interp->failedFrames()
         << " interval_ms=" << fg_interval_ms
@@ -8020,6 +9249,7 @@ void QmlMainWindow::render()
             direct_frame = {};
             fgReset();
         }
+        applyLabMode();
         bool fg_active = false;
         bool fg_advanced = false;
         if (incoming) {
@@ -8073,6 +9303,7 @@ void QmlMainWindow::render()
             if (pl_gpu gpu = placeboGpu())
                 pl_gpu_finish(gpu);
             frame_interp->setQuality(q);
+            labQuality.store(q);
             fg_skip_next_window = true;
             // The lead floor follows measured GPU time; start over at the lighter level.
             fg_lead_floor_us = 0;
@@ -8840,11 +10071,83 @@ void QmlMainWindow::render()
                                                fsr_hook, fsrcnnx_hook_8, fsrcnnx_hook_16);
         }
     }
+    const int scale = frame_interp ? labScale.load() : 0;
+    bool labStatusVsr = false;
+#ifdef Q_OS_WIN
+    labStatusVsr = vsrRequested.load();
+#endif
+    bool nativeFit = false;
+    if (scale == 6 && hint_frame && video_mode == VideoMode::Normal && !labStatusVsr) {
+        auto &d = target_frame.crop;
+        const float iw = fabsf(pl_rect_w(hint_frame->crop)), ih = fabsf(pl_rect_h(hint_frame->crop));
+        if (iw > 0 && ih > 0 && pl_rect_w(d) >= iw && pl_rect_h(d) >= ih) {
+            d.x0 = std::floor((d.x0 + d.x1 - iw) / 2);
+            d.y0 = std::floor((d.y0 + d.y1 - ih) / 2);
+            d.x1 = d.x0 + iw;
+            d.y1 = d.y0 + ih;
+            fsrcnnx_hook = nullptr;
+            nativeFit = true;
+        }
+    }
+    bool nisActive = false;
+    if (scale == 5 && hint_frame && !pl_color_space_is_hdr(&hint_frame->color) && !pl_color_space_is_hdr(&target_frame.color) &&
+        fabsf(pl_rect_w(target_frame.crop)) > fabsf(pl_rect_w(hint_frame->crop)) &&
+        fabsf(pl_rect_h(target_frame.crop)) > fabsf(pl_rect_h(hint_frame->crop))) {
+        if (!nisTried) {
+            nisTried = true;
+            nisHook = pl_mpv_user_shader_parse(placeboGpu(), labNisSource, sizeof(labNisSource)-1);
+            qCInfo(chiakiGui) << "[FrameLab] NIS parsed" << bool(nisHook);
+        }
+        if (nisHook) { fsrcnnx_hook = nisHook; nisActive = true; }
+    }
+    if (scale == 1 || scale == 2) {
+        fsrcnnx_hook = nullptr;
+        params.upscaler = pl_find_filter_config(scale == 1 ? "bilinear" : "lanczos", PL_FILTER_UPSCALING);
+    } else if (hint_frame && (scale == 3 || scale == 4) && fabsf(pl_rect_w(target_frame.crop)) > fabsf(pl_rect_w(hint_frame->crop))) {
+        fsrcnnx_hook = scale == 3 ? fsrcnnx_hook_16 : fsr_hook;
+    }
+    int filterId = !fsrcnnx_hook ? 0 : fsrcnnx_hook == fsr_hook ? 1 :
+                   fsrcnnx_hook == fsrcnnx_hook_8 ? 2 : 3;
+    if (scale == 5) filterId = nisActive ? 9 : 11;
+    if (scale == 6) filterId = nativeFit ? 10 : 12;
+    if (scale == 1 || scale == 2) filterId = scale == 1 ? 8 : 7;
+    const struct pl_frame *presentation = &direct_render_frame;
+#ifdef Q_OS_WIN
+    // Never mutate FG-owned surfaces. Scale only the selected presentation frame.
+    struct pl_frame vsrOutput{};
+    if (vsrRequested.load()) {
+        filterId = 6;
+        if (bypass_frame_queue && placebo_vulkan && direct_render_frame.num_planes > 0 &&
+            video_mode == VideoMode::Normal &&
+            !pl_color_space_is_hdr(&direct_render_frame.color) &&
+            !pl_color_space_is_hdr(&target_frame.color)) {
+            const auto &r = direct_render_frame.crop;
+            const int iw = qRound(fabsf(pl_rect_w(r))), ih = qRound(fabsf(pl_rect_h(r)));
+            const int ow = qRound(fabsf(pl_rect_w(target_frame.crop)));
+            const int oh = qRound(fabsf(pl_rect_h(target_frame.crop)));
+            if (iw > 0 && ih > 0 && !(iw % 2) && !(ih % 2) &&
+                ow > iw && oh > ih && ow <= 3840 && oh <= 2160) {
+                if (!vsrBridge || !vsrBridge->matches(placebo_vulkan,iw,ih,ow,oh))
+                    vsrBridge = std::make_unique<RtxVideoBridge>(placebo_vulkan,iw,ih,ow,oh);
+                if (vsrBridge->process(placebo_renderer,direct_render_frame,vsrOutput)) {
+                    presentation = &vsrOutput;
+                    fsrcnnx_hook = nullptr;
+                    filterId = 4;
+                } else {
+                    filterId = 5;
+                }
+            }
+        }
+    } else if (vsrBridge) {
+        vsrBridge.reset();
+    }
+#endif
+    spatialFilter.store(filterId);
     const struct pl_hook *active_hooks[] = {fsrcnnx_hook};
     if (fsrcnnx_hook) {
         params.hooks = active_hooks;
         params.num_hooks = 1;
-        switch (video_preset) {
+        if (scale == 0) switch (video_preset) {
         case VideoPreset::HighQualitySpatial:
             if (fsrcnnx_hook == fsr_hook)
                 qCDebug(chiakiGui) << "Activating spatial upscaler: FSR (small upscale fallback)";
@@ -8915,9 +10218,20 @@ void QmlMainWindow::render()
         logLatencyStats("render_prep", render_call_begin_us - render_entry_us_local);
     if (render_call_begin_us >= render_setup_begin_us)
         logRenderSetupStats(render_call_begin_us, render_call_begin_us - render_setup_begin_us);
-    if (!(bypass_frame_queue
-        ? pl_render_image(placebo_renderer, &direct_render_frame, &target_frame, &params)
-        : pl_render_image_mix(placebo_renderer, &frame_mix, &target_frame, &params)))
+    auto renderLabFrame = [&]() {
+        return bypass_frame_queue ? pl_render_image(placebo_renderer, presentation, &target_frame, &params)
+            : pl_render_image_mix(placebo_renderer, &frame_mix, &target_frame, &params);
+    };
+    bool labRendered = renderLabFrame();
+    if (!labRendered && nisActive && filterId == 9) {
+        params.num_hooks = 0;
+        params.hooks = nullptr;
+        pl_mpv_user_shader_destroy(&nisHook);
+        spatialFilter.store(11);
+        qCWarning(chiakiGui) << "[FrameLab] NIS render failed, disabling until renderer restart";
+        labRendered = renderLabFrame();
+    }
+    if (!labRendered)
     {
         qCWarning(chiakiGui) << "Failed to render Placebo frame!";
         close_started_frame(false);
@@ -8952,6 +10266,16 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
 {
     if (event->modifiers() == Qt::NoModifier) {
         switch (event->key()) {
+#ifdef Q_OS_WIN
+        case Qt::Key_F6:
+        case Qt::Key_F7:
+        case Qt::Key_F8:
+        case Qt::Key_F9:
+        case Qt::Key_F10:
+            if (!event->isAutoRepeat())
+                labAction(6 + event->key() - Qt::Key_F6);
+            return true;
+#endif
         case Qt::Key_F11:
             if (windowState() != Qt::WindowFullScreen)
                 fullscreenTime();
@@ -9042,6 +10366,13 @@ bool QmlMainWindow::event(QEvent *event)
         if (handleShortcut(static_cast<QKeyEvent*>(event)))
             return true;
     case QEvent::KeyRelease:
+#ifdef Q_OS_WIN
+        if (event->type() == QEvent::KeyRelease) {
+            const auto *key = static_cast<QKeyEvent*>(event);
+            if (key->modifiers() == Qt::NoModifier && key->key() >= Qt::Key_F6 && key->key() <= Qt::Key_F10)
+                return true;
+        }
+#endif
         if (session && !grab_input) {
             QKeyEvent *e = static_cast<QKeyEvent*>(event);
             if (!e->spontaneous()) {

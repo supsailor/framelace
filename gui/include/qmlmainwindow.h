@@ -39,6 +39,10 @@ extern "C" {
 
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui);
 
+#ifdef Q_OS_WIN
+#include <memory>
+class RtxVideoBridge;
+#endif
 class Settings;
 class StreamSession;
 class QmlBackend;
@@ -61,6 +65,7 @@ class FgTickThread;
 class QmlMainWindow : public QWindow
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap labStatus READ labStatus NOTIFY frameGenStatsChanged)
     Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY hasVideoChanged)
     Q_PROPERTY(int droppedFrames READ droppedFrames NOTIFY droppedFramesChanged)
     Q_PROPERTY(bool keepVideo READ keepVideo WRITE setKeepVideo NOTIFY keepVideoChanged)
@@ -135,6 +140,26 @@ public:
 
     // Frame generation stats (updated once per second by the render thread).
     bool frameGenAvailable() const { return frame_interp != nullptr; }
+    double fgScheduledReal() const { return scheduledReal.load(); }
+    double fgGap95() const { return gap95Us.load() / 1000.0; }
+    double fgGapMax() const { return gapMaxUs.load() / 1000.0; }
+    QString spatialFilterName() const {
+        switch (spatialFilter.load()) {
+        case 1: return QStringLiteral("FSR");
+        case 2: return QStringLiteral("FSRCNNX 8");
+        case 3: return QStringLiteral("FSRCNNX 16");
+        case 9: return QStringLiteral("NIS · SDR");
+        case 10: return QStringLiteral("1:1");
+        case 11: return QStringLiteral("NIS fallback");
+        case 12: return QStringLiteral("1:1 bypass");
+        case 7: return QStringLiteral("Lanczos");
+        case 8: return QStringLiteral("Bilinear");
+        case 4: return QStringLiteral("VSR · VP OK");
+        case 5: return QStringLiteral("VSR fallback");
+        case 6: return QStringLiteral("VSR bypass");
+        default: return QStringLiteral("Base");
+        }
+    }
     double frameGenOutputFps() const { return fg_output_fps.load(std::memory_order_acquire); }
     double frameGenMidFps() const { return fg_mid_fps.load(std::memory_order_acquire); }
     quint64 frameGenGeneratedFrames() const { return fg_generated_total.load(std::memory_order_acquire); }
@@ -157,6 +182,9 @@ public:
     VideoPreset videoPreset() const;
     void setVideoPreset(VideoPreset mode);
 
+    QVariantMap labStatus() const;
+    Q_INVOKABLE void labAction(int key);
+    Q_INVOKABLE void setLabVisible(bool visible) { labVisible.store(visible); }
     Q_INVOKABLE void grabInput();
     Q_INVOKABLE void releaseInput();
     Q_INVOKABLE void requestOverlayUpdate();
@@ -188,6 +216,7 @@ signals:
     void zoomFactorChanged();
     void videoPresetChanged();
     void menuRequested();
+    void labRequested();
     void directStreamChanged();
     void queueDepthAverageChanged();
     void pendingFrameAgeChanged();
@@ -321,6 +350,22 @@ private:
     // deadline the mid frame (shown real frame -> this frame) is displayed,
     // half an interval later the frame itself.
     FrameInterpolator *frame_interp = nullptr;
+    // Bits 0-1: mode, 2: local protection, 3: 4x. One coherent render-thread request.
+    QString labScan = QStringLiteral("—");
+    bool labScanning = false;
+    std::atomic<int> labHandoffMax{0}, labPendingDrops{0}, labDecoderDrops{0};
+    std::atomic<int> labScale{0}, labHz{0}, labClock{0}, labPeriod{0}, labPresent{0}, labTail{0};
+    std::atomic<int> labLate{0}, labDrain{0}, labLoss{0}, labLatency{0};
+    std::atomic<bool> labFast{true};
+    int labJitterUs = 0;
+    std::array<std::atomic<int>, 96> labHistory{};
+    std::atomic<unsigned> labCursor{0};
+    int labReason = 0, labCatch = 0, labBehind = 0, labLag = 0, labOmitted = 0;
+    std::atomic<int> labRequest{0}, labApplied{-1};
+    std::atomic<bool> labVisible{false};
+    bool labOFA = false;
+    std::atomic<int> labGpuUs{-1}, labBad{-1}, labPoor{-1}, labSamples{0}, labQuality{0};
+    void applyLabMode();
     // slot_us: vblank the mid frame is shown at (VSync pacing; 0 = timer pacing);
     // gap: the frame came too late for the slot after the previous frame.
     struct FgQueued { struct pl_frame frame; qint64 due_us; qint64 in_us; qint64 slot_us; bool gap; };
@@ -376,6 +421,16 @@ private:
     // 1 s window for the stats overlay (render thread), published via atomics.
     qint64 fg_win_start_us = 0;
     quint64 fg_win_mid = 0, fg_win_real = 0;
+    std::atomic<int> spatialFilter{0};
+#ifdef Q_OS_WIN
+    std::atomic<bool> vsrRequested{qEnvironmentVariableIntValue("FRAMELACE_VSR") == 1};
+    std::unique_ptr<RtxVideoBridge> vsrBridge;
+#endif
+    std::atomic<double> scheduledReal{0.0};
+    std::atomic<qint64> gap95Us{0}, gapMaxUs{0};
+    std::array<qint64, 256> scheduledGaps{};
+    int scheduledCount = 0;
+    qint64 lastAdvanceUs = 0;
     std::atomic<double> fg_output_fps{0.0};
     std::atomic<double> fg_mid_fps{0.0};
     std::atomic<quint64> fg_generated_total{0};
@@ -596,6 +651,8 @@ private:
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
     pl_options renderparams_opts = {};
     bool renderparams_changed = false;
+    const struct pl_hook *nisHook = nullptr;
+    bool nisTried = false;
     const struct pl_hook *fsr_hook = nullptr;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;
     const struct pl_hook *fsrcnnx_hook_16 = nullptr;

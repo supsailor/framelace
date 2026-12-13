@@ -21,7 +21,7 @@
 #define FRAMELACE_VERSION "0.0.0"
 #endif
 
-static const char *kLatestReleaseUrl = "https://api.github.com/repos/SalihKocaturk/framelace/releases/latest";
+static const char *kLatestReleaseUrl = "https://api.github.com/repos/supsailor/framelace/releases/latest";
 
 static QVersionNumber versionFromTag(const QString &tag)
 {
@@ -253,7 +253,6 @@ if [ -n "$SRC" ] && ditto "$SRC" "$NEW"; then
   hdiutil detach "$MNT" -quiet
   mv "$APP" "$OLD" && mv "$NEW" "$APP" && rm -rf "$OLD"
   [ -d "$APP" ] || mv "$OLD" "$APP"
-  xattr -cr "$APP"
 else
   hdiutil detach "$MNT" -quiet
   rm -rf "$NEW"

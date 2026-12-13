@@ -15,6 +15,258 @@ Item {
     Material.accent: "#6ea8ff"
     Material.background: "#0b0d14"
 
+    // The stream uses a native swapchain. A separate transient window keeps
+    // controls interactive even when the main QML scene is behind the video.
+    Window {
+        id: lab
+        visible: false
+        title: "Framelace RTX   /   Frame Generation Lab  ·  10"
+        flags: Qt.Tool | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
+        transientParent: Chiaki.window
+        color: "#0d1018"
+        width: 526
+        height: Math.max(400, Math.min(960, Screen.desktopAvailableHeight - 80))
+        minimumWidth: 450
+        minimumHeight: 350
+        Material.theme: Material.Dark
+        Material.accent: "#88b4ff"
+        readonly property var stateData: Chiaki.window.labStatus
+        readonly property bool live: !!Chiaki.session && Chiaki.window.hasVideo
+        readonly property bool ru: Qt.locale().name.indexOf("ru") === 0
+        function t(r, en) { return ru ? r : en }
+        function change(k) { Chiaki.window.labAction(k) }
+        function toggle() {
+            if (visible) { hide(); return; }
+            const origin = root.mapToGlobal(0, 0)
+            x = Math.round(origin.x + Math.max(12, Math.min(48, (root.width - width) / 2)))
+            y = Math.round(origin.y + Math.max(12, (root.height - height) / 2))
+            show()
+            raise()
+            requestActivate()
+        }
+        onVisibleChanged: {
+            Chiaki.window.setLabVisible(visible)
+            if (!visible) Chiaki.window.requestActivate()
+        }
+        Connections {
+            target: Chiaki.window
+            function onLabRequested() { lab.toggle() }
+        }
+        Shortcut { sequence: "F6"; enabled: lab.visible; onActivated: lab.change(6) }
+        Shortcut { sequence: "F7"; enabled: lab.visible; onActivated: lab.change(7) }
+        Shortcut { sequence: "F8"; enabled: lab.visible; onActivated: lab.change(8) }
+        Shortcut { sequence: "F9"; enabled: lab.visible; onActivated: lab.change(9) }
+        Shortcut { sequence: "F10"; enabled: lab.visible; onActivated: lab.hide() }
+        Shortcut { sequence: StandardKey.Cancel; enabled: lab.visible; onActivated: lab.hide() }
+
+        component Caption: Text {
+            font.family: "Geist"
+            font.pixelSize: 13
+            color: "#abb5ca"
+            verticalAlignment: Text.AlignVCenter
+        }
+        component Choice: Button {
+            id: choice
+            property bool selected: false
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 40
+            topInset: 0
+            bottomInset: 0
+            opacity: enabled ? 1 : 0.4
+            contentItem: Text {
+                text: choice.text
+                color: choice.selected ? "#101b32" : "#e2e8fa"
+                font.family: "Geist"
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                radius: 9
+                color: choice.selected ? "#91baff" : choice.hovered ? "#2a3244" : "#1c2332"
+                border.color: choice.visualFocus ? "#ffffff" : "transparent"
+            }
+        }
+        component LineToggle: RowLayout {
+            id: rowControl
+            property string name
+            property string detail
+            property string keyHint
+            property bool value
+            signal flip()
+            Layout.fillWidth: true
+            Layout.preferredHeight: 53
+            opacity: enabled ? 1 : 0.45
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Caption { text: rowControl.name; font.pixelSize: 15; color: "#f0f3ff"; font.weight: Font.Medium }
+                Caption { text: rowControl.detail; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+            }
+            Caption { text: rowControl.keyHint; color: "#8eb6fd" }
+            Switch {
+                checked: rowControl.value
+                onClicked: rowControl.flip()
+                Accessible.name: rowControl.name
+            }
+        }
+        Flickable {
+            anchors.fill: parent
+            clip: true
+            contentWidth: width
+            contentHeight: labColumn.implicitHeight + 40
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { }
+            ColumnLayout {
+                id: labColumn
+                x: 22
+                y: 19
+                width: parent.width - 44
+                spacing: 9
+                RowLayout {
+                    Layout.fillWidth: true
+                    Caption { text: "FRAME GENERATION LAB 11"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
+                    Caption { text: lab.live ? "●  LIVE" : "●  STANDBY"; color: lab.live ? "#82e0bc" : "#98a5bc" }
+                }
+                Caption {
+                    text: lab.t("Интерполяция", "Interpolation")
+                    font.pixelSize: 25; font.weight: Font.DemiBold; color: "#f1f5ff"
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: lab.stateData.available
+                    spacing: 6
+                    Choice { text: "Original"; enabled: lab.stateData.ofa; selected: lab.stateData.mode === 0; onClicked: lab.change(20) }
+                    Choice { text: "Compute"; selected: lab.stateData.mode === 1; onClicked: lab.change(21) }
+                    Choice { text: "Enhanced"; selected: lab.stateData.mode === 2; onClicked: lab.change(22) }
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 39
+                    wrapMode: Text.WordWrap
+                    text: !lab.stateData.available ? lab.t("Включи Frame Generation и Vulkan Direct Mapping в настройках видео.", "Enable Frame Generation and Vulkan Direct Mapping in Video settings.")
+                          : lab.stateData.mode === 0 ? lab.t("F6   Штатная интерполяция NVIDIA Optical Flow. База для сравнения.", "F6   NVIDIA Optical Flow with the original interpolation shader.")
+                          : lab.stateData.mode === 1 ? lab.t("F6   Поиск движения в вычислительном шейдере Vulkan. Может увеличить задержку.", "F6   Vulkan block matching. Can add GPU latency.")
+                          : lab.t("F6   На границах объектов отдаёт приоритет движению одной поверхности.", "F6   Favors one surface at motion boundaries to reduce bent outlines.")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: lab.stateData.available
+                    Choice { text: "2×   ·   60 FPS"; selected: lab.stateData.multiplier === 2; onClicked: if (!selected) lab.change(36) }
+                    Choice { text: "4×   ·   120 FPS"; selected: lab.stateData.multiplier === 4; onClicked: if (!selected) lab.change(37) }
+                    Choice { text: "8× · 240 β"; enabled: lab.stateData.hz >= 239; selected: lab.stateData.multiplier === 8; onClicked: lab.change(38) }
+                    Caption { text: "F7"; color: "#8eb6fd"; Layout.leftMargin: 8 }
+                }
+                LineToggle {
+                    name: lab.t("Защита контуров", "Edge guard")
+                    detail: lab.t("Берёт фрагмент исходного кадра при ошибке движения", "Uses the closer source in unreliable regions")
+                    keyHint: "F8"; value: lab.stateData.guard; enabled: lab.stateData.available
+                    onFlip: lab.change(8)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Choice { text: "PresentMon · 20 s"; enabled: lab.live && !lab.stateData.scanning; onClicked: lab.change(41) }
+                    Caption { text: lab.stateData.scan; Layout.preferredWidth: 242; elide: Text.ElideRight }
+                }
+                Caption { text: lab.t("Масштабирование без VSR", "Scaling without VSR") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: !lab.stateData.vsr
+                    Repeater {
+                        model: ["Auto", "Linear", "Lanczos", "CNN 16", "FSR", "NIS", "1:1"]
+                        delegate: Choice {
+                            required property int index
+                            required property string modelData
+                            text: modelData
+                            selected: lab.stateData.scale === index
+                            onClicked: lab.change(index < 5 ? 30 + index : 34 + index)
+                        }
+                    }
+                }
+                LineToggle {
+                    name: lab.t("Минимальная задержка", "Low latency")
+                    detail: lab.t("Без буфера FG и сглаживания времени прихода", "Bypass FG buffer and arrival smoothing")
+                    value: lab.stateData.fast
+                    onFlip: lab.change(35)
+                }
+                LineToggle {
+                    name: "RTX Video Super Resolution"
+                    detail: lab.t("SDR · статус драйвера в NVIDIA App → Видео", "SDR · check driver status in NVIDIA App → Video")
+                    keyHint: "F9"; value: lab.stateData.vsr
+                    onFlip: lab.change(9)
+                }
+                LineToggle {
+                    name: lab.t("Статистика поверх игры", "Performance overlay")
+                    detail: lab.t("F10 открывает и закрывает эту панель", "F10 opens and closes this panel")
+                    value: Chiaki.settings.showStreamStats
+                    onFlip: lab.change(11)
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: summary.implicitHeight + 28
+                    radius: 13; color: "#171e2b"
+                    ColumnLayout {
+                        id: summary
+                        x: 14; y: 14; width: parent.width - 28; spacing: 7
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Caption {
+                                Layout.fillWidth: true; color: "#edf4ff"; font.weight: Font.DemiBold
+                                text: !lab.stateData.available ? "FG off" : lab.live && lab.stateData.pending ? lab.t("Переключение…", "Switching…") : lab.live ? lab.stateData.active : lab.stateData.requested
+                            }
+                            Caption { text: lab.live ? lab.stateData.spatial : "—"; color: "#96befd" }
+                        }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: "#303b4f" }
+                        Caption {
+                            text: lab.t("Экран ", "Screen ") + lab.stateData.hz + " Hz   ·   " +
+                                (lab.stateData.clockMode === 0 ? "Timer" : "DWM " + lab.stateData.dwm.toFixed(1) + " Hz   ·   " + (lab.stateData.clockMode === 1 ? "Sync" : "Timer / FIFO"))
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Repeater {
+                                model: lab.stateData.history
+                                delegate: Rectangle {
+                                    required property real modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.alignment: Qt.AlignBottom
+                                    Layout.preferredHeight: Math.max(1, Math.min(42, modelData * 1.2))
+                                    color: modelData > 1500 / (30 * lab.stateData.multiplier) ? "#ffac74" : "#86bacf"
+                                }
+                            }
+                            Layout.preferredHeight: 42
+                            spacing: 1
+                        }
+                        Repeater {
+                            model: [
+                                [lab.t("Отправка / интервал p99", "Present / gap p99"), lab.stateData.present ? lab.stateData.present.toFixed(1) + " FPS   /   " + lab.stateData.tail.toFixed(2) + " ms" : "…"],
+                                [lab.t("Задержка в приложении", "App latency"), lab.stateData.latency ? lab.stateData.latency.toFixed(1) + " ms" : "…"],
+                                [lab.t("Опоздания / пропуски FG / вход", "Late / FG omitted / source gaps"), lab.stateData.late + " / " + lab.stateData.drain + " / " + lab.stateData.loss],
+                                [lab.t("Исходные + созданные", "Source + generated"), lab.stateData.real.toFixed(1) + " + " + lab.stateData.generated.toFixed(1) + " FPS"],
+                                [lab.t("Планировщик p95", "Frame interval p95"), lab.stateData.p95.toFixed(2) + " ms"],
+                                [lab.t("GPU на пару кадров", "GPU per pair"), lab.stateData.gpu < 0 ? "—" : lab.stateData.gpu.toFixed(2) + " ms"],
+                                [lab.t("Спорные блоки", "Inconsistent flow"), lab.stateData.bad < 0 ? "—" : lab.stateData.bad.toFixed(1) + "%"],
+                                [lab.t("Пары с высоким риском", "High-risk pairs"), lab.stateData.samples ? lab.stateData.poor + " / " + lab.stateData.samples : "—"]
+                            ]
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Caption { text: parent.modelData[0]; Layout.fillWidth: true }
+                                Caption { text: lab.live && lab.stateData.available ? parent.modelData[1] : "—"; color: "#eaf2ff"; font.weight: Font.Medium }
+                            }
+                        }
+                    }
+                }
+                Caption {
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12
+                    text: lab.t("GPU и риск обновляются раз в 10 с. Проверяется каждая четвёртая пара. Риск — оценка по движению.", "GPU and risk refresh every 10 s. Flow is sampled every fourth pair. Risk is an estimate.")
+                }
+            }
+        }
+    }
+
     function controllerButton(name) {
         let type = "deck";
         for (let i = 0; i < Chiaki.controllers.length; ++i) {

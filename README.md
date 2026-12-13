@@ -1,96 +1,69 @@
-<img src="gui/chiaking.png" width="96" alt="">
+![Framelace Lab 11 • Windows x64 and macOS Apple Silicon](social.png)
 
-# Framelace
+# Framelace Lab 11 · PS5 Remote Play with frame generation
 
-**Your 30 fps PS5 games at 60 fps on a Mac or PC.** Framelace streams the PS5 over Remote Play and weaves a generated frame between every two real ones on your GPU. Made for games locked to 30 fps, such as Grand Theft Auto VI; it works the same way with any 30 fps game.
+Play a 30 fps PS5 game on your PC or Mac with smoother camera motion. Framelace estimates motion between incoming frames and draws intermediate views locally. **2× targets 60 fps. On a high-refresh Windows display, 4× targets 120 fps.** Your PS5 still runs the game at its original frame rate.
 
-Framelace is a fork of [chiaki-ng](https://github.com/streetpea/chiaki-ng) (AGPL-3.0).
+[**Download for Windows x64**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-Windows-x64-setup.exe)  ·  [**Download for macOS Apple Silicon**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-macOS-arm64.dmg)  ·  [SHA-256](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/SHA256SUMS.txt)
 
-<p align="center"><img src="docs/images/30-vs-60.svg" width="720" alt="Same motion at 30 fps and at 60 fps with frame generation"></p>
-<p align="center"><sub>Illustration: the same motion at a true 30 vs 60 fps (animated SVG).</sub></p>
+[Release notes](https://github.com/supsailor/framelace/releases/tag/v1.7.11-lab11) · [Русская инструкция](#быстрый-старт) · [Report a problem](https://github.com/supsailor/framelace/issues)
 
-## Screenshots
+## Pick a build
 
-<p align="center"><img src="docs/images/app-home.png" width="760" alt="Framelace home screen: the console list with frame generation, resolution, quality and display status"></p>
-<p align="center"><img src="docs/images/app-settings.png" width="760" alt="Settings, Video: the frame generation section"></p>
+| Platform | Start here | Package |
+| --- | --- | --- |
+| Windows x64 with NVIDIA RTX | Vulkan, Direct Mapping, Enhanced, contour protection. Use 4× at 120 Hz or 2× at 60 Hz. | Run the installer. Choose a folder and optional desktop shortcut. Unsigned. |
+| macOS on Apple Silicon | Start with 2× and Balanced. Motion estimation uses compute shaders through MoltenVK. | Drag Framelace from the DMG to Applications. Ad-hoc signed, without Apple notarization. |
 
-## Download
+The in-app updater checks this fork for stable releases and verifies the download digest. Install subsequent previews manually. Windows or macOS may block the first launch. Verify the download against the linked SHA-256 file before opening. Keep your previous build. Intel Macs and Windows ARM are outside this release.
 
-Get the file for your computer from [Releases](https://github.com/SalihKocaturk/framelace/releases).
+## From console to first stream
 
-| | File | Frame generation runs on |
-|---|---|---|
-| **macOS** (Apple Silicon, M1 or newer) | `framelace-macos-arm64.dmg` | a compute shader (Metal, through MoltenVK) |
-| **Windows** (NVIDIA RTX 20 series or newer, or AMD / Intel with Vulkan video decode) | `framelace-setup.exe` | the optical flow engine on RTX, a compute shader on AMD / Intel |
+1. On PS5, enable **Settings → System → Remote Play → Enable Remote Play**. For the first connection, put the console and computer on the same local network.
+2. Open Framelace, select your console and follow the registration prompts. Use **Link Device** on the PS5 when prompted for the pairing code. Keep registration codes and account details private.
+3. In **Settings → Stream**, choose **PS5**. Under **Local**, select **1080p**, then move **Bitrate** fully left to **Auto**. Choose H.265 if supported. Check the Local column again before connecting.
+4. In **Video**, enable frame generation and choose a multiplier that fits your screen. Restart if prompted. Frame generation requests a 30 fps source. For a game that already runs at 60 fps, try native streaming first.
+5. Pan the camera across a detailed scene. On Windows, press **F10** and compare modes in the same scene. If you see doubled edges, try contour protection or 2×. For the quickest input response, compare against frame generation off.
 
-**macOS:** open the DMG and drag **Framelace** to Applications. The app is signed with a Developer ID and notarized by Apple (from 1.6.1), so it opens like any other app.
+<p align="center"><img src="docs/images/30-vs-60.svg" width="720" alt="Illustration of the same motion sampled at 30 and 60 frames per second"></p>
 
-**Windows:** run the installer. It is not code-signed yet, so SmartScreen may warn on first run (*More info → Run anyway*).
+*Illustration of 2× interpolation. Generated frames do not add input samples.*
 
-Consoles and settings from chiaki-ng-60fps carry over.
+## What changed in Lab 11
 
-## Updates
+**Frame pacing.** Low latency is on by default. When rendering falls behind, the scheduler can discard expired intermediate frames instead of pushing the next real frame further into the future. Only the active interpolation phases get output textures.
 
-Framelace checks GitHub for a new release when it starts. If there is one, a banner on the home screen and a line under the sidebar stay until you install it; it also looks again every 6 hours while the app is open. Click **Update** and it downloads the file for your platform, checks it against the SHA-256 that GitHub publishes for it, installs it and reopens. It never installs during a stream.
+**Auto bitrate.** Local PS5 streaming at 1080p starts with a 30 Mbps request. A clean minute can raise the next request by 2.5 Mbps. Repeated loss can lower it by 20%. The range is 15–50 Mbps. Changes apply on reconnect. Actual encoder throughput varies. Other profiles retain their existing presets.
 
-## How it works
+**Upscaling on Windows.** Try FSRCNNX 16 first. F9 requests NVIDIA RTX Video Super Resolution on compatible setups. A request alone does not confirm driver activation. Check the driver status in the NVIDIA app. F10 opens the diagnostic panel on Windows.
 
-- Each real frame from the PS5 is decoded on the GPU. The motion between it and the previous one is estimated (optical flow), and a shader warps and blends the two into the frame halfway between them.
-- Real and generated frames alternate on screen, timed to the display's refresh.
-- Everything stays on the GPU: video decode → optical flow → shader → screen, with no copies through the CPU.
-- With frame generation on, Framelace asks the PS5 for 30 fps by itself; no fps setting needed.
-- If your GPU cannot keep up with the quality you picked, Framelace lowers it during the stream (High → Balanced → Fast), shows a short notice and keeps the lighter level.
-- With frame generation off, the stream works as in chiaki-ng.
+### One Windows test, with context
 
-## Fixed compared with chiaki-ng
+In a local PS5 test on an RTX 5080, 1080p, 4×, VSync off, the Lab 11 alpha logged **117.7 image updates/s** and **30.0 ms mean client latency**. Lab 10 logged 117.9 and 34.0 ms over an equal 190-second sample. Average ten-second p99 image gaps rose from 18.9 to 20.1 ms. The longest gap fell from 294 to 85 ms.
 
-- **Minimizing the window no longer ends the stream (Windows).** chiaki-ng treated a minimized window, for example after alt-tabbing out of fullscreen, as a stalled Vulkan renderer: after 3 s it ended the stream and restarted with OpenGL.
-- **No crash on quit on macOS** from a late Core Animation present callback after the Vulkan device was gone.
-- **No crash on quit while PSN consoles are still being listed.**
+These are client log measurements from two sessions. They do not measure controller-to-screen latency or guarantee display refresh, stable 120 fps or Mac performance. Fast camera cuts, particles and HUD edges can produce artifacts.
 
-## Recommended settings
+## Troubleshooting
 
-*Settings → Video → Frame generation*
+| Symptom | Check |
+| --- | --- |
+| Soft or blocky image | Confirm **Local → 1080p** and reconnect. Look for `resolution: 1920x1080` in the session log. Upscaling cannot recover details lost in a 360p stream. |
+| Uneven camera pans | Try 2×, compare VSync on and off, and verify the refresh rate of the display showing the stream. |
+| Network freezes | Compare a wired connection and a fixed bitrate. Capture the timestamp, packet loss and any FEC or IDR events. |
+| Missing RTX panel | F10 controls are Windows-specific. Confirm Vulkan, Direct Mapping and frame generation are active. |
 
-| | Quality | Display refresh |
-|---|---|---|
-| **Apple Silicon** | **Balanced** | Automatic |
-| **NVIDIA RTX** | High | Automatic |
-| **AMD / Intel, integrated** (e.g. Radeon 780M) | Fast (the default there) | Automatic |
-| **AMD / Intel, discrete** | Balanced (the default there) | Automatic |
+When reporting an issue, include the build, OS, GPU, refresh rate, source resolution, multiplier and a short redacted log excerpt. Remove tokens, addresses and account identifiers.
 
-*Render Preset* **High Quality** (the default) is a good choice on both.
+## Быстрый старт
 
-**Network:** for the best results, connect the PS5 to your router with an Ethernet cable. Over Wi-Fi the stream drops more packets and frames arrive unevenly; frame generation smooths the motion but cannot bring back a lost frame. Wiring the Mac or PC as well helps further.
+Скачайте установщик Windows или DMG для Mac с Apple Silicon по ссылкам в начале страницы. Включите Remote Play на PS5 и зарегистрируйте консоль. В **Settings → Stream → PS5 → Local** выберите **1080p** и сдвиньте битрейт до упора влево, пока не появится **Auto**. Переподключитесь к консоли.
 
-## Measured
+Для монитора 60 Гц начните с 2×. На Windows с RTX и экраном 120 Гц попробуйте Enhanced 4×. Панель открывается по F10. Если после смены настроек картинка стала мутной, проверьте разрешение входящего потока.
 
-**M4 Mac mini**, 1080p30 → 60 fps, 60 Hz display, Wi-Fi, a few minutes per run:
+## Build and attribution
 
-| Quality | Display slots without a new frame | Decoded frame → screen | GPU time per generated frame |
-|---|---|---|---|
-| Fast | 1.5–2.4% | ~36–40 ms | ~8 ms |
-| **Balanced** | **0.6%** | ~42 ms | ~10 ms |
-| High | 30–50% (too slow, steps down to Balanced) | 50–68 ms | 17–19 ms |
+See the [Windows and macOS build recipe](.github/workflows/release-lab11.yml) for pinned settings, dependencies and packaging. Clone with submodules using `git clone --recursive --branch v1.7.11-lab11 https://github.com/supsailor/framelace.git`. The source archives on GitHub do not bundle submodule contents.
 
-A frame has 16.7 ms at 60 fps. High needs more than that on this Mac, so frames are dropped.
+This is an independent fork of [Framelace by SalihKocaturk](https://github.com/SalihKocaturk/framelace), based on [chiaki-ng](https://github.com/streetpea/chiaki-ng) and [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki). AGPL-3.0 with the project's OpenSSL exception. See [third-party notices](scripts/windows-framegen/THIRD-PARTY.txt). Geist, Geist Mono and Anton are distributed under SIL OFL 1.1.
 
-**RTX 4060 Laptop**, 1080p30, 240 Hz display: a real frame reaches the screen ~21 ms after it is decoded with frame generation on, versus ~34–43 ms with it off (the stock path paces frames to the stream interval).
-
-## Requirements
-
-- Vulkan renderer with *Direct Mapping* frame delivery (both are the defaults).
-- **macOS:** Apple Silicon. Frames are decoded with VideoToolbox. Expect more artifacts on fast motion than with the NVIDIA engine.
-- **Windows:** NVIDIA RTX 20 series or newer uses the optical flow engine (`VK_NV_optical_flow`). AMD and Intel GPUs use the compute shader; their driver must offer Vulkan video decode (tested on a Radeon 780M: ~12 ms GPU per generated frame at High, ~9 ms at Fast). On laptops with two GPUs, frame generation picks the RTX when there is one.
-
-## Building
-
-- **macOS:** see `.github/workflows/build-macos-arm.yml`. Every pull request builds a DMG in CI.
-- **Windows:** clang-cl + vcpkg following `.github/workflows/build-windows-x86.yml`, plus Qt 6, the Vulkan SDK and libplacebo. Helper scripts are in `scripts/windows-framegen/` (`build.ps1 placebo|configure|build|deploy`). The installer is built from `scripts/framelace.iss` with Inno Setup 6.
-
-## License and credits
-
-- AGPL-3.0, like chiaki-ng. Source for every build is in this repository. Bundled third-party libraries are listed in `scripts/windows-framegen/THIRD-PARTY.txt`.
-- Remote Play and the rest of the app come from [chiaki-ng](https://github.com/streetpea/chiaki-ng) and the original [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki).
-- Fonts: [Geist and Geist Mono](https://github.com/vercel/geist-font), [Anton](https://github.com/googlefonts/AntonFont), all under the SIL Open Font License 1.1 (`gui/res/fonts/`).
-- Not affiliated with or endorsed by Sony Interactive Entertainment or Rockstar Games.
+Unaffiliated with Sony Interactive Entertainment, NVIDIA or Apple. All trademarks belong to their owners.
