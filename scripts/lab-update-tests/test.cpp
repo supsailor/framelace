@@ -2,9 +2,7 @@
 #include <QtCore>
 #include <QtNetwork>
 // White-box test of the actual updater. No real network calls or installer.
-#define private public
 #include "updater.h"
-#undef private
 #define CHECK(expr) do { if (!(expr)) qFatal("Failed: %s", #expr); } while (false)
 
 class Reply final : public QNetworkReply {
@@ -28,7 +26,8 @@ static QJsonObject release(QString v, bool draft=false, QString host="github.com
     QJsonObject asset{{"name",name},{"browser_download_url",url},{"digest","sha256:"+QString(digits,QChar('a'))}};
     return {{"tag_name",tag},{"prerelease",true},{"draft",draft},{"assets",QJsonArray{asset}}};
 }
-int main(int argc, char **argv) {
+struct UpdateFixture {
+static int run(int argc, char **argv) {
     QCoreApplication app(argc,argv);
     Updater u;
     bool playing = true;
@@ -63,4 +62,7 @@ int main(int argc, char **argv) {
     u.onReleaseReply(new Reply("invalid"));
     CHECK(u.state()=="error" && u.errorString().contains("release list"));
     qInfo() << "Lab update tests passed";
+    return 0;
 }
+};
+int main(int argc, char **argv) { return UpdateFixture::run(argc,argv); }
