@@ -1,14 +1,14 @@
-![Framelace Lab 11 • Windows x64 and macOS Apple Silicon](social.png)
+![Framelace RTX • Windows x64 and macOS Apple Silicon](social.png)
 
-# Framelace Lab 11 · PS5 Remote Play with frame generation
+# Framelace RTX · PS5 Remote Play with frame generation
 
-Play a 30 fps PS5 game on your PC or Mac with smoother camera motion. Framelace estimates motion between incoming frames and draws intermediate views locally. **2× targets 60 fps. On a high-refresh Windows display, 4× targets 120 fps.** Your PS5 still runs the game at its original frame rate.
+Play a 30 fps PS5 game on your PC or Mac with smoother camera motion. Framelace RTX estimates motion between incoming frames and draws intermediate views locally. **2× targets 60 fps. On a high-refresh Windows display, 4× targets 120 fps.** Your PS5 still runs the game at its original frame rate.
 
 [**Download for Windows x64**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-Windows-x64-setup.exe)  ·  [**Download for macOS Apple Silicon**](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/Framelace-Lab11-macOS-arm64.dmg)  ·  [SHA-256](https://github.com/supsailor/framelace/releases/download/v1.7.11-lab11/SHA256SUMS.txt)
 
 [Release notes](https://github.com/supsailor/framelace/releases/tag/v1.7.11-lab11) · [Русская инструкция](#быстрый-старт) · [Report a problem](https://github.com/supsailor/framelace/issues)
 
-## Pick a build
+## Lab 11 preview
 
 | Platform | Start here | Package |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ The in-app updater checks this fork for stable releases and verifies the downloa
 ## From console to first stream
 
 1. On PS5, enable **Settings → System → Remote Play → Enable Remote Play**. For the first connection, put the console and computer on the same local network.
-2. Open Framelace, select your console and follow the registration prompts. Use **Link Device** on the PS5 when prompted for the pairing code. Keep registration codes and account details private.
+2. Open Framelace RTX, select your console and follow the registration prompts. Use **Link Device** on the PS5 when prompted for the pairing code. Keep registration codes and account details private.
 3. In **Settings → Stream**, choose **PS5**. Under **Local**, select **1080p**, then move **Bitrate** fully left to **Auto**. Choose H.265 if supported. Check the Local column again before connecting.
 4. In **Video**, enable frame generation and choose a multiplier that fits your screen. Restart if prompted. Frame generation requests a 30 fps source. For a game that already runs at 60 fps, try native streaming first.
 5. Pan the camera across a detailed scene. On Windows, press **F10** and compare modes in the same scene. If you see doubled edges, try contour protection or 2×. For the quickest input response, compare against frame generation off.
