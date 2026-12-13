@@ -1,0 +1,326 @@
+name: Framelace Lab 11 preview
+on:
+  push:
+    branches: [release-lab11]
+    paths: ['.github/workflows/release-lab11.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-win_x64:
+    name: Windows x64 • Setup
+    runs-on: windows-latest
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      VCPKG_KEEP_ENV_VARS: CMAKE_POLICY_VERSION_MINIMUM
+      CC: clang-cl.exe
+      CXX: clang-cl.exe
+      VULKAN_SDK: C:\VulkanSDK\
+      triplet: x64-windows
+      vcpkg_baseline: 22b162da8acb1595bf4caba130314d5ef276f79f
+      dep_folder: deps
+      libplacebo_tag: v7.387.0
+      sdl2_compat_tag: 2.32.74
+
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: 'recursive'
+
+      - name: Set vcpkg installed dir
+        run: |
+          echo "VCPKG_INSTALLED_DIR=${{ github.workspace }}\build\vcpkg_installed" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Setup Vulkan
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $ver = (Invoke-WebRequest -UseBasicParsing -Uri "https://vulkan.lunarg.com/sdk/latest.json" | ConvertFrom-Json).windows
+          echo Version $ver
+          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkansdk-windows-X64-$ver.exe" -OutFile VulkanSDK.exe
+          echo Downloaded
+          .\VulkanSDK.exe --root ${{ env.VULKAN_SDK }}  --accept-licenses --default-answer --confirm-command install
+
+      - name: Set up Ninja
+        run: choco install ninja
+
+      - name: Set up Clang
+        uses: egor-tensin/setup-clang@v2
+        with:
+          version: 18
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Setup Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.2"
+          arch: 'win64_msvc2022_64'
+          aqtversion: '>=3.3.0'
+          cache: true
+          host: 'windows'
+          target: 'desktop'
+          modules: 'qtwebengine qtpositioning qtwebchannel qtwebsockets qtserialport'
+
+      - name: Install pip dependencies
+        run: |
+          ${{ env.pythonLocation }}\python.exe -m pip install --upgrade pip
+          ${{ env.pythonLocation }}\python.exe -m pip install --upgrade setuptools wheel
+          ${{ env.pythonLocation }}\python.exe -m pip install --upgrade scons protobuf grpcio-tools pyinstaller
+          ${{ env.pythonLocation }}\python.exe -m pip install --upgrade meson
+          ${{ env.pythonLocation }}\python.exe -c 'import google.protobuf; print(google.protobuf.__file__)'
+
+      - name: Setup ffmpeg
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/streetpea/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip" -OutFile ".\ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip"
+          Expand-Archive -LiteralPath "ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip" -DestinationPath "."
+          Rename-Item "ffmpeg-n9.0-latest-win64-gpl-shared-9.0" "${{ env.dep_folder }}"
+
+      - name: Setup sdl2-compat
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -UseBasicParsing -Uri https://github.com/libsdl-org/sdl2-compat/releases/download/release-${{ env.sdl2_compat_tag }}/sdl2-compat-${{ env.sdl2_compat_tag }}-win32-x64.zip -OutFile sdl2-compat-${{ env.sdl2_compat_tag }}-win32-x64.zip
+          Expand-Archive -Force -LiteralPath "sdl2-compat-${{ env.sdl2_compat_tag }}-win32-x64.zip" -DestinationPath ".\sdl2-compat-${{ env.sdl2_compat_tag }}-win32-x64"
+          Get-ChildItem -Path ".\sdl2-compat-${{ env.sdl2_compat_tag }}-win32-x64\*" -Include "*.dll" | Copy-Item -Force -Destination "${{ env.dep_folder }}\bin"
+
+      - name: Build SPIRV-Cross
+        run: |
+          git clone https://github.com/KhronosGroup/SPIRV-Cross.git
+          cd SPIRV-Cross
+          cmake `
+          -DCMAKE_BUILD_TYPE=Release `
+          -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}\${{ env.dep_folder }}" `
+          -DSPIRV_CROSS_SHARED=ON `
+          -S . `
+          -B build `
+          -G Ninja
+          cmake --build build --config Release
+          cmake --install build
+
+      - name: Use Vulkan SDK shaderc
+        run: |
+          $sdk = 'C:/VulkanSDK'
+          Copy-Item "$sdk/Bin/shaderc_shared.dll" deps/bin/
+          Copy-Item "$sdk/Lib/shaderc_shared.lib" deps/lib/
+          New-Item -ItemType Directory -Force deps/lib/pkgconfig | Out-Null
+          $versionText = (& "$sdk/Bin/glslc.exe" --version | Out-String)
+          Write-Host $versionText
+          if ($LASTEXITCODE -ne 0 -or $versionText -notmatch '(?im)^\s*shaderc\s+v?(\d{4}\.\d+(?:\.\d+)?)') {
+            throw 'Cannot determine shaderc version from Vulkan SDK glslc'
+          }
+          $shadercVersion = $Matches[1]
+          @('Name: shaderc','Description: Vulkan SDK shader compiler',"Version: $shadercVersion","Libs: -L$sdk/Lib -lshaderc_shared","Cflags: -I$sdk/Include") | Set-Content deps/lib/pkgconfig/shaderc.pc -Encoding ascii
+
+      - name: Make build directory
+        run: |
+          mkdir build
+
+      - name: Select CMake 3 for legacy ports
+        run: |
+          python -m pip install 'cmake==3.31.6'
+          python -c "import cmake;print(cmake.CMAKE_BIN_DIR)" >> $env:GITHUB_PATH
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: windows-x64-vcpkg-22b162da-cmake331-v1
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.vcpkg_baseline }}
+          runVcpkgInstall: true
+          vcpkgJsonGlob: "vcpkg.json"
+
+      - name: Build libplacebo
+        run: |
+          git clone --recursive https://github.com/haasn/libplacebo.git
+          cd libplacebo
+          git checkout --recurse-submodules ${{ env.libplacebo_tag }}
+          meson setup `
+          --prefix "${{ github.workspace }}\${{ env.dep_folder }}" `
+          --native-file ../meson.ini `
+          "--pkg-config-path=['${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\lib\pkgconfig','${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\share\pkgconfig','${{ github.workspace }}\${{ env.dep_folder }}\lib\pkgconfig']" `
+          "--cmake-prefix-path=['${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}', '${{ env.VULKAN_SDK }}', '${{ github.workspace }}\${{ env.dep_folder }}']" `
+          -Dc_args="/I ${{ env.VULKAN_SDK }}Include" `
+          -Dcpp_args="/I ${{ env.VULKAN_SDK }}Include" `
+          -Dc_link_args="/LIBPATH:${{ env.VULKAN_SDK }}Lib" `
+          -Dcpp_link_args="/LIBPATH:${{ env.VULKAN_SDK }}Lib" `
+          -Dshaderc=enabled -Ddemos=false `
+          ./build
+          ninja -C./build
+          ninja -C./build install
+
+      - name: Apply Patches
+        run: |
+          git apply --ignore-whitespace --verbose --directory=third-party/gf-complete/ scripts/windows-vc/gf-complete.patch
+
+      - name: Configure chiaki-ng
+        run: |
+          cmake `
+          -S . `
+          -B build `
+          -G Ninja `
+          -DCMAKE_TOOLCHAIN_FILE:STRING="vcpkg/scripts/buildsystems/vcpkg.cmake" `
+          -DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE `
+          -DCMAKE_BUILD_TYPE=Release `
+          -DCHIAKI_ENABLE_CLI=OFF `
+          -DCHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER=ON `
+          -DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF `
+          -DPYTHON_EXECUTABLE="${{ env.pythonLocation }}\python.exe" `
+          -DCMAKE_PREFIX_PATH="${{ github.workspace }}\${{ env.dep_folder }};${{ env.VULKAN_SDK }}"
+
+      - name: Build chiaki-ng
+        run: |
+          cmake --build build --config Release --clean-first --target chiaki
+
+      - name: Stage Framelace for Inno Setup
+        run: |
+          $out = 'Framelace-RTX'
+          mkdir $out
+          Copy-Item build\gui\framelace.exe,build\third-party\cpp-steam-tools\cpp-steam-tools.dll $out
+          Copy-Item "$env:VCPKG_INSTALLED_DIR\x64-windows\bin\*.dll" $out -Force
+          Copy-Item 'deps\bin\*.dll' $out -Force
+          'import QtWebEngine' | Set-Content gui\src\qml\qtwebengine_import.qml -Encoding ascii
+          windeployqt.exe --no-translations --qmldir=gui\src\qml --release "$out\framelace.exe"
+          if ($LASTEXITCODE) { throw 'Qt deployment failed' }
+          if (!(Test-Path "$out\Qt6Core.dll")) { throw 'Missing Qt runtime' }
+          Get-FileHash "$out\framelace.exe"
+          if (!(Test-Path "$out/platforms/qwindows.dll")) { throw 'Missing Qt platform plugin' }
+          if ((Get-Item "$out/framelace.exe").VersionInfo.FileVersion -notlike '1.7.11*') { throw 'Unexpected version' }
+      - name: Build and test Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress --version=6.4.3 }
+          & $iscc scripts/framelace.iss
+          if ($LASTEXITCODE) { throw 'ISCC failed' }
+          $dir = Join-Path $env:RUNNER_TEMP 'Lab11Test'
+          $argsList = @('/VERYSILENT','/CURRENTUSER','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/NOLAUNCH=1',"/DIR=`"$dir`"")
+          function Invoke-LabSetup {
+            $p = Start-Process -FilePath '.\Framelace-Lab11-Windows-x64-setup.exe' -ArgumentList $argsList -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode -ne 0) { throw "Setup failed $($p.ExitCode)" }
+          }
+          Invoke-LabSetup
+          foreach ($file in 'framelace.exe','Qt6Core.dll','platforms/qwindows.dll','licenses/THIRD-PARTY.txt','unins000.exe') {
+            if (!(Test-Path "$dir/$file")) { throw "Installation incomplete $file" }
+          }
+          if ((Get-FileHash "$dir/framelace.exe").Hash -ne (Get-FileHash 'Framelace-RTX/framelace.exe').Hash) { throw 'Installed binary mismatch' }
+          Invoke-LabSetup
+          $p = Start-Process -FilePath "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait -WindowStyle Hidden
+          if ($p.ExitCode -ne 0 -or (Test-Path "$dir/framelace.exe")) { throw 'Uninstall failed' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: Framelace-Lab11-Windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  build-mac_arm64_github:
+    name: macOS • Apple Silicon
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install protobuf
+        run: |
+          pip3 install --user 'protobuf>=5,<6' --break-system-packages
+      - name: Install brew dependencies
+        run: |
+          brew update
+          brew uninstall pkgconfig || true
+          brew install --force qt@6 ffmpeg pkgconfig opus openssl@3 cmake ninja nasm protobuf@29 speexdsp libplacebo wget python-setuptools json-c miniupnpc libevent
+          # OpenSSL 4 headers in the Homebrew prefix would shadow openssl@3; the bundled curl needs 3
+          brew unlink openssl@4 || true
+
+      - name: Install sdl2-compat
+        run: |
+          sudo INSTALL_PREFIX=/usr/local scripts/build-sdl2-compat.sh
+          sudo cp /usr/local/lib/pkgconfig/sdl2-compat.pc /usr/local/lib/pkgconfig/sdl2.pc
+
+      - name: Configure chiaki-ng
+        run: |
+          cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF -DOPENSSL_ROOT_DIR="$(brew --prefix)/opt/openssl@3" -DOPENSSL_INCLUDE_DIR="$(brew --prefix)/opt/openssl@3/include" -DOPENSSL_CRYPTO_LIBRARY="$(brew --prefix)/opt/openssl@3/lib/libcrypto.dylib" -DOPENSSL_SSL_LIBRARY="$(brew --prefix)/opt/openssl@3/lib/libssl.dylib" -DCMAKE_PREFIX_PATH="$(brew --prefix)/opt/openssl@3;$(brew --prefix)/opt/qt@6;$(brew --prefix)/opt/protobuf@29"
+
+      - name: Build chiaki-ng
+        run: |
+          export CPATH=$(brew --prefix)/opt/ffmpeg/include
+          cmake --build build --config Release --clean-first --target chiaki
+
+      - name: Deploy chiaki-ng
+        run: |
+          rm -rf Framelace.app Framelace.dmg
+          cp -a build/gui/chiaki.app Framelace.app
+          cp scripts/qtwebengine_import.qml gui/src/qml/
+          $(brew --prefix)/opt/qt@6/bin/macdeployqt Framelace.app -qmldir="$PWD/gui/src/qml" -libpath=$(brew --prefix)/lib
+          mkdir -p Framelace.app/Contents/Resources/vulkan/icd.d
+          wget https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar && tar xf MoltenVK-macos.tar
+          cp MoltenVK/MoltenVK/dynamic/dylib/macOS/* Framelace.app/Contents/Resources/vulkan/icd.d
+          $(brew --prefix)/opt/qt@6/bin/macdeployqt Framelace.app -qmldir="$PWD/gui/src/qml" -libpath=$(brew --prefix)/lib
+          if [[ -d Framelace.app/Contents/Frameworks/QtWebEngineCore.framework/Helpers/QtWebEngineProcess.app ]]
+          then
+            ln -s ../../../../../../../Frameworks Framelace.app/Contents/Frameworks/QtWebEngineCore.framework/Helpers/QtWebEngineProcess.app/Contents
+          fi
+          cp /usr/local/lib/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL3.dylib
+          cp /usr/local/lib/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib
+          install_name_tool -id @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL3.dylib
+          install_name_tool -id @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib
+          install_name_tool -change /usr/local/lib/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
+          install_name_tool -change @rpath/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
+          install_name_tool -change /opt/homebrew/lib/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
+          install_name_tool -change /usr/local/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
+          install_name_tool -change @rpath/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
+          install_name_tool -change /opt/homebrew/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
+          ln -s libvulkan.1.dylib Framelace.app/Contents/Frameworks/vulkan
+          codesign --force --entitlements gui/entitlements.xml --deep --sign - Framelace.app
+          rm -f Framelace.dmg
+          hdiutil create -srcfolder Framelace.app Framelace.dmg
+          codesign --force --entitlements gui/entitlements.xml --deep --sign - Framelace.dmg
+
+          codesign --verify --deep --strict Framelace.app
+          lipo -verify_arch arm64 Framelace.app/Contents/MacOS/chiaki
+          test -s Framelace.app/Contents/Resources/framelace.icns
+          hdiutil verify Framelace.dmg
+          mv Framelace.dmg Framelace-Lab11-macOS-arm64.dmg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: Framelace-Lab11-macOS-arm64.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    if: github.repository == 'supsailor/framelace' && github.ref == 'refs/heads/release-lab11'
+    needs: [build-win_x64, build-mac_arm64_github]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Validate files and prepare preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          test "$(head -c 2 Framelace-Lab11-Windows-x64-setup.exe)" = MZ
+          test -s Framelace-Lab11-macOS-arm64.dmg
+          sha256sum Framelace-Lab11-Windows-x64-setup.exe Framelace-Lab11-macOS-arm64.dmg > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          gh release create v1.7.11-lab11 --draft --prerelease --target "$GITHUB_SHA" --title "Framelace Lab 11 • PS5 Remote Play with frame generation" --notes-file ../LAB11.md Framelace-Lab11-Windows-x64-setup.exe Framelace-Lab11-macOS-arm64.dmg SHA256SUMS.txt
