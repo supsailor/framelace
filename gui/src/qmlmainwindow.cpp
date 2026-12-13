@@ -2412,11 +2412,23 @@ static void logRenderIdleStats(qint64 now_us, qint64 render_duration_us, bool re
 
 static void placebo_log_cb(void *user, pl_log_level level, const char *msg)
 {
-    if (level == PL_LOG_INFO && msg && !detailedVerboseTelemetryEnabled() &&
-        std::strcmp(msg, "Dithering to 10 bit depth") == 0) {
-        static std::atomic_flag seen = ATOMIC_FLAG_INIT;
-        if (seen.test_and_set(std::memory_order_relaxed))
-            return;
+    if (level == PL_LOG_INFO && msg && !detailedVerboseTelemetryEnabled()) {
+        const int state = std::strcmp(msg, "Dithering disabled") == 0 ? 1 :
+                          std::strcmp(msg, "Dithering to 10 bit depth") == 0 ? 2 : 0;
+        if (state) {
+            static std::atomic<int> previous{0};
+            static std::atomic<unsigned> suppressed{0};
+            static std::atomic<uint64_t> next_log{0};
+            if (previous.exchange(state, std::memory_order_relaxed) == state) {
+                suppressed.fetch_add(1, std::memory_order_relaxed);
+                const auto now = chiaki_time_now_monotonic_us();
+                auto next = next_log.load(std::memory_order_relaxed);
+                if (now >= next && next_log.compare_exchange_strong(next, now + 10000000,
+                        std::memory_order_relaxed))
+                    qCInfo(chiakiGui) << "[lab121] dither_suppressed" << suppressed.exchange(0);
+                return;
+            }
+        }
     }
     (void)user;
     if (detailedVerboseTelemetryEnabled() &&
@@ -8776,7 +8788,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         labTail.store(qRound(gap_p99 * 1000.0));
         labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lab=12 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
+             << " lab=12.1 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
              << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
              << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()

@@ -11,6 +11,7 @@
 #include <QPair>
 #include <QVector>
 #include <QThread>
+#include "lab121recorder.hpp"
 
 static void LogCb(ChiakiLogLevel level, const char *msg, void *user);
 static QString SanitizeLogMessage(const QString &msg);
@@ -36,6 +37,8 @@ SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QStrin
 		}
 		else
 		{
+			if(!qEnvironmentVariableIsSet("FRAMELACE_DISABLE_HISTORY"))
+				recorder.reset(new Lab121Recorder(filename));
 			CHIAKI_LOGI(&log, "Logging to file %s", filename.toLocal8Bit().constData());
 		}
 	}
@@ -84,6 +87,8 @@ void SessionLog::Log(ChiakiLogLevel level, const char *msg)
 	QMutexLocker lock(&file_mutex);
 	if(file && !shutdown.loadRelaxed())
 	{
+		if(recorder)
+			recorder->post(sanitized_msg);
 		static const QString date_format = "yyyy-MM-dd HH:mm:ss:zzzzzz";
 		QString str = QString("[%1] [%2] %3\n").arg(
 				QDateTime::currentDateTime().toString(date_format),

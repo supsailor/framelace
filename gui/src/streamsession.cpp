@@ -708,6 +708,17 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		ConnectRumbleHaptics();
 	}
 	UpdateGamepads();
+    const auto profile121 = QString::number(qHash(host, 0), 16);
+    CHIAKI_LOGI(GetChiakiLog(), "[lab121] profile=%s requested_kbps=%u fast_retry=%d",
+        profile121.toLatin1().constData(), unsigned(chiaki_connect_info.video_profile.bitrate),
+        int(qEnvironmentVariable("FRAMELACE_LAB12_FAST_RETRY") == QStringLiteral("1")));
+    auto *sample121 = new QTimer(this);
+    connect(sample121, &QTimer::timeout, this, [this]() {
+        if(connected)
+            CHIAKI_LOGI(GetChiakiLog(), "[lab121] received_mbps=%.3f loss=%.6f",
+                double(measured_bitrate), double(average_packet_loss));
+    });
+    sample121->start(1000);
 	QTimer *packet_loss_timer = new QTimer(this);
 	packet_loss_timer->setInterval(200);
 	packet_loss_timer->start();
@@ -2508,6 +2519,7 @@ void StreamSession::Event(ChiakiEvent *event)
 	switch(event->type)
 	{
 		case CHIAKI_EVENT_CONNECTED:
+            CHIAKI_LOGI(GetChiakiLog(), "[lab121] initial_rtt_us=%llu", (unsigned long long)session.rtt_us);
 			connect_timer.invalidate();
 			connected = true;
 			emit ConnectedChanged();
