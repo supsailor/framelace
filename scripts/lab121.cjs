@@ -48,12 +48,20 @@ function detect(times,start,end) {
 
 function report(lines){
   const events=[],counts={};
+  let input=null;
   let first,last,offset,updates=0,duration=0,lat=0,samples=0,build=null;
   for(const line of lines){
     const stamp=/^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d):(\d{3})/.exec(line);
     if(!stamp)continue;
     const t=Date.parse(stamp[1]+'T'+stamp[2]+'.'+stamp[3]+'Z')/1000;
     first??=t; last=t;
+    if(line.includes('[lab121] input_v=1 ') && !input?.final_input){
+      input={};
+      for(const [,key,value] of line.matchAll(/ (\w+)=([0-9.]+)/g)){
+        if(/^(?:input_v|final_input|missed|pending|polling_hz|(?:poll|jitter|processing|queue|dispatch|input_present)_(?:n|avg_us|p95ub_us|max_us|stalls))$/.test(key) && Number.isFinite(+value))input[key]=+value;
+      }
+      build='12.1.1';
+    }
     if(t-first<10)continue;
     const m=/\[lab12\] stage=(unit|assembly|decoder|present) t_us=(\d+) gap_us=(\d+)/.exec(line);
     let kind=m?.[1];
@@ -63,7 +71,7 @@ function report(lines){
     else if(line.includes('[E] FEC failed'))kind='fec';
     else if(line.includes('[fgmeasure]')){
       const f=Object.fromEntries([...line.matchAll(/(\w+)=([\d.]+)/g)].map(v=>[v[1],+v[2]]));
-      build=f.lab;
+      build=f.lab_patch===1?'12.1.1':f.lab;
       if(f.present_rate>0 && f.presents>0 && f.img_n>=0){
         duration+=f.presents/f.present_rate;updates+=f.img_n;
       }
@@ -97,7 +105,7 @@ function report(lines){
       if(events[j].end>=w.from)w.events.push(events[j]);
     w.partial=w.to>last-first || w.from<10;
   }
-  return {schema:1,build,seconds:last-first,counts,updatesHz:duration?updates/duration:null,
+  return {schema:1,build,input,seconds:last-first,counts,updatesHz:duration?updates/duration:null,
     clientMeanMs:samples?lat/samples:null,over100:big.length,over200:big.filter(e=>e.ms>200).length,
     worstMs:Math.max(0,...gaps.map(e=>e.ms)),incidents100:onsets.length,
     pattern:detect(onsets,10,last-first),windows};
@@ -116,7 +124,7 @@ async function analyze(file,outDir,state={keep:[],offset:0,tail:''},final=true){
     state.offset+=chunk.length;
     for(const line of lines){
       if(keep.length>=100000)throw Error('Event capacity exceeded');
-      if((!keep.length && /^\[\d{4}-/.test(line)) || /\[(lab12|fgmeasure)\]|FEC failed|waiting for IDR frame|Received IDR frame/.test(line))keep.push(line.slice(0,4096));
+      if((!keep.length && /^\[\d{4}-/.test(line)) || /\[(lab12|lab121|fgmeasure)\]|FEC failed|waiting for IDR frame|Received IDR frame/.test(line))keep.push(line.slice(0,4096));
     }
   }
   const data=report(final && state.tail ? keep.concat(state.tail) : keep);

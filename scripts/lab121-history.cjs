@@ -34,8 +34,13 @@ function add(file,profile){
    }
  }
  peaks.sort((a,b)=>b[1]-a[1]);
- sessions.push({phases,peaks:peaks.slice(0,5),traced:peaks.length,date:match[1]+' '+match.slice(2,5).join(':'),profile:profiles.get(profile),
- build:num(Number(v.build)),seconds:sec,hz:num(v.image_hz??v.updatesHz),lat:num(v.client_ms??v.clientMeanMs),
+ const input=v.input?.input_v===1 ? {
+   hz:num(v.input.polling_hz),missed:num(v.input.missed),pending:num(v.input.pending),
+   rows:['poll','jitter','processing','queue','dispatch','input_present'].map(key=>
+     ['n','avg_us','p95ub_us','max_us','stalls'].map(k=>num(v.input[key+'_'+k])))
+ }:null;
+ sessions.push({input,phases,peaks:peaks.slice(0,5),traced:peaks.length,date:match[1]+' '+match.slice(2,5).join(':'),profile:profiles.get(profile),
+ build:v.build==='12.1.1'?'12.1.1':num(Number(v.build)),seconds:sec,hz:num(v.image_hz??v.updatesHz),lat:num(v.client_ms??v.clientMeanMs),
  n:num(v.gaps100??v.over100),max:num(v.worst_ms??v.worstMs),p:num(v.pattern?.period_s??v.pattern?.period),
  ok:num(v.pattern?.validation_hits??v.pattern?.validation?.hits),all:num(v.pattern?.validation_count??v.pattern?.validation?.total),
  incomplete:v.final===false,rate:num(v.received_mbps),dropped:num(v.dropped)});
@@ -66,6 +71,25 @@ function draw(){
    const el=document.createElement('div'),b=document.createElement('b'),label=document.createElement('small');b.textContent=v??'—';label.textContent=k;el.append(b,label);grid.append(el)
   }
   a.append(grid);const note=document.createElement('p');note.textContent=(s.p?'Цикл '+s.p+' с · совпадений при проверке '+s.ok+' из '+s.all+'.':'Периодичность не подтверждена.')+(s.dropped?' Пропущено событий: '+s.dropped:'');a.append(note);main.append(a)
+  if(s.input){
+   const desc=document.createElement('p');
+   desc.textContent='Опрос SDL '+s.input.hz+' Гц · пропущено замеров '+s.input.missed+' · ожидают кадра '+s.input.pending;
+   const table=document.createElement('table');
+   table.style.cssText='width:100%;text-align:right;font-variant-numeric:tabular-nums';
+   const header=table.insertRow();
+   for(const name of ['Этап','Замеров','Среднее, мс','p95 ≤ мс','Макс., мс','Задержек']){
+    header.insertCell().textContent=name;
+   }
+   s.input.rows.forEach(([n,avg,p95,max,stalls],i)=>{
+    const row=table.insertRow();
+    const label=['Интервал опроса','Отклонение от 4 мс','Обработка','Очередь','Отправка','Ввод → Present'][i];
+    for(const value of [label,n,...[avg,p95,max].map(v=>n && v!=null?(v/1000).toFixed(3):'—'),stalls])
+      row.insertCell().textContent=value??'—';
+   });
+   const info=document.createElement('p');
+   info.textContent='Ввод → Present измеряет время до ближайшего завершения показа кадра, включая сгенерированный. Реакция игры на команду может появиться позже. Пороги по строкам в мс — 16, 12, 8, 8, 4, 33.';
+   a.append(desc,table,info);
+  }
   if(s.traced){
    const p=document.createElement('p');
    p.textContent='Из '+s.traced+' длинных пауз совпали по времени с разрывом на входе декодера — '+s.phases.decoder+', при получении пакетов — '+s.phases.unit+', при сборке — '+s.phases.assembly+'. Причина по одному совпадению не определяется.';
