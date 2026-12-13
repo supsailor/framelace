@@ -986,10 +986,11 @@ bool FrameInterpolator::ensureResources(const struct pl_frame *frame)
             .size = 65536, .host_readable = true));
         stats_pending[i] = false;
     }
-    // Always room for 4x (3 generated frames), so the mode can change in place.
+    // Allocate only active phases. Reconfigure before changing the phase count.
     bool out_ok = true;
-    for (auto &op : out_planes)
+    for (int phase = 0; phase < num_mids; ++phase)
         for (int i = 0; i < 2; i++) {
+            auto &op = out_planes[phase];
             pl_tex src = frame->planes[i].texture;
             op[i] = pl_tex_create(gpu, PL_TMP(pl_tex_params,
                 .w = src->params.w, .h = src->params.h, .format = src->params.format,
@@ -1506,7 +1507,7 @@ FrameInterpolator::StageStat stageStat(std::vector<float> *const *parts, int npa
 void FrameInterpolator::configure(Mode mode, bool protect, int mids)
 {
     const bool nextCompute = !engine_ready || mode == Mode::Compute;
-    if (compute_flow != nextCompute) {
+    if (compute_flow != nextCompute || num_mids != mids) {
         // Keep the command pool and OFA entry points, rebuild only flow resources.
         destroyResources();
         compute_flow = nextCompute;

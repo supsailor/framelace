@@ -1,4 +1,5 @@
 #include "qmlmainwindow.h"
+#include "lab11.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8128,6 +8129,7 @@ void QmlMainWindow::fgReset()
     fg_showing_mid = false;
     fg_last_due_us = 0;
     fg_last_frame_us = 0;
+    labJitterUs = 0;
     fg_tick_scheduled_us = 0;
     fg_shown_due_us = 0;
     fg_lag_ema_us = 0.0;
@@ -8234,6 +8236,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
     bool catch_up = false;
     if (fg_last_frame_us > 0) {
         const double dt_ms = (now_us - fg_last_frame_us) / 1000.0;
+        labJitterUs = lab11::jitter(labJitterUs, int(std::fabs(dt_ms - fg_interval_ms)*1000.0));
         if (dt_ms > 5.0 && dt_ms < 100.0)
             fg_interval_ms = fg_interval_ms * 0.95 + dt_ms * 0.05;
         // Real frames that did not arrive in their slot (PS5 / network side).
@@ -8268,7 +8271,8 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
     }
 
     const qint64 interval_us = static_cast<qint64>(fg_interval_ms * 1000.0);
-    qint64 due = now_us + (labFast.load() ? 0 : fg_buffer_us);
+    const qint64 delay11 = labFast.load() ? 0 : qMin<qint64>(8000, qMax<qint64>(fg_buffer_us, labJitterUs));
+    qint64 due = now_us + delay11;
     bool vs_pacing = false;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     int64_t vb = 0, per = 0;
@@ -8321,7 +8325,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_push_unshown = 1;
     }
     // (With VSync pacing the slot timeline below handles backlog itself.)
-    if (fg_last_due_us > 0 && !vs_pacing)
+    if (fg_last_due_us > 0 && !vs_pacing && !labFast.load())
         due = qMax(due, fg_last_due_us + interval_us * 3 / 4);
     if (!vs_pacing && due > now_us + fg_buffer_us + interval_us) {
         // Fell too far behind (burst after a long stall): drop what is queued
@@ -8333,7 +8337,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_queue.clear();
         due = now_us + fg_buffer_us;
     }
-    while (fg_queue.size() >= 3) {
+    while (fg_queue.size() >= (labFast.load() ? 1u : 2u)) {
         pl_unmap_avframe(placeboGpu(), &fg_queue.front().frame);
         fg_queue.pop_front();
         fg_stat_skipped++;
@@ -8361,13 +8365,13 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         // sooner and a missed refresh costs 8 ms instead of 17.
         const qint64 img_us = static_cast<qint64>(qBound(4.0, fg_interval_ms / (fg_mid_count + 1), 30.0) * 1000.0);
         const qint64 step = per * qMax<qint64>(1, (img_us + per / 2) / per);
-        const qint64 ideal = snap_up(now_us + (labFast.load() ? 0 : fg_buffer_us) + fg_lead_us);
+        const qint64 ideal = snap_up(now_us + delay11 + fg_lead_us);
         qint64 v = ideal;
         if (fg_next_slot_us > 0 && fg_next_slot_us > now_us - 100000) {
             const qint64 next = snap_near(fg_next_slot_us);
             // Thresholds in stream frames: 2x has two images per frame (step = half), 4x four.
             const qint64 frame_step = (fg_mid_count + 1) * step;
-            if (next - ideal > frame_step + fg_slip_slack_us) {
+            if (next - ideal > (labFast.load() ? step : frame_step + fg_slip_slack_us)) {
                 // A burst after a stream stall pushed the slot timeline ahead
                 // of real time. Left alone it never comes back: every frame
                 // takes the next slot, the queue limit drops frames before they
@@ -8457,6 +8461,13 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             continue;
         }
         if (fg_mids_left > 0) {
+            const qint64 step11 = fg_vsync_period_us > 0 ? fg_vsync_period_us : half_us;
+            const int expired = lab11::skip(now_us - fg_next_mid_due_us, step11, fg_mids_left);
+            fg_mids_left -= expired;
+            fg_mid_index += expired;
+            fg_next_mid_due_us += expired * step11;
+            labOmitted += expired;
+            if (!fg_mids_left) continue;
             // 4x: the next generated frame of this pair
             if (now_us + slack_us < fg_next_mid_due_us)
                 break;
@@ -8509,9 +8520,14 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
         const struct pl_frame *a = fg_shown.num_planes > 0 ? &fg_shown : nullptr;
         // Still interpolate when draining (keeps the interpolator's history
         // in step), but show the real frame now instead of mid + real.
+        const int expired = next.slot_us ? 0 : lab11::skip(now_us - next.due_us, half_us, fg_mid_count);
+        if (a && (expired == fg_mid_count || (next.in_us > 0 && now_us - next.in_us >= 40000))) {
+            fg_drain = true;
+            labReason = 3;
+        }
         const bool drain = fg_drain && a;
         const qint64 interp_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-        const bool interpolated = frame_interp && frame_interp->interpolate(a, &next.frame);
+        const bool interpolated = frame_interp && frame_interp->interpolate(drain ? nullptr : a, &next.frame);
         fgTimePhase(fg_t_interp_ms, interp_begin_us);
         if (interpolated && !drain) {
             fg_shown_due_us = next.due_us;
@@ -8522,12 +8538,13 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             const qint64 later_lead_us = qMin<qint64>(present_lead_us, 6000);
             fg_real_due_us = next.slot_us > 0
                 ? next.slot_us + fg_mid_count * fg_vsync_period_us - later_lead_us
-                : qMax(next.due_us, now_us) + fg_mid_count * half_us;
-            fg_mid_index = 0;
-            fg_mids_left = fg_mid_count - 1;
+                : next.due_us + fg_mid_count * half_us;
+            fg_mid_index = expired;
+            labOmitted += expired;
+            fg_mids_left = fg_mid_count - 1 - expired;
             fg_next_mid_due_us = next.slot_us > 0
                 ? next.slot_us + fg_vsync_period_us - later_lead_us
-                : qMax(next.due_us, now_us) + half_us;
+                : next.due_us + (expired + 1) * half_us;
             meas_gap_expected = next.gap;
             fg_showing_mid = true;
             fg_mid_shown_us = now_us;
@@ -8751,9 +8768,9 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         labTail.store(qRound(gap_p99 * 1000.0));
         labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lat_n=" << meas_lat_ms.size()
+             << " lab=11 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
-             << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
+             << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
              << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
              << " img_gap_p50_ms=" << gap_p50 << " img_gap_p99_ms=" << gap_p99
              << " img_gap_max_ms=" << gap_max << " hitches=" << hitches << " stalls=" << stalls
