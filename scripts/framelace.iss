@@ -3,7 +3,7 @@
 
 #define MyAppName "Framelace Lab"
 #define MyAppPublisher "supsailor • Framelace Lab"
-#define MyAppURL "https://github.com/supsailor/framelace"
+#define MyAppURL "https://github.com/supsailor/framelace-rtx"
 #define MyAppExeName "framelace.exe"
 #define MyAppPath "..\Framelace-RTX"
 #define MyAppVersion() \
