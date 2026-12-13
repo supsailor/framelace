@@ -11,6 +11,7 @@ class Reply final : public QNetworkReply {
     QByteArray data;
 public:
     explicit Reply(QByteArray body) : data(body) { open(ReadOnly); setFinished(true); }
+    void abort() override { close(); }
     qint64 bytesAvailable() const override { return data.size()+QNetworkReply::bytesAvailable(); }
     qint64 readData(char *dst, qint64 n) override {
         if (data.isEmpty()) return -1;
