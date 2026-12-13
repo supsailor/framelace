@@ -20,7 +20,7 @@ Item {
     Window {
         id: lab
         visible: false
-        title: "Framelace RTX   /   Frame Generation Lab  ·  12.1"
+        title: "Framelace RTX   /   Frame Generation Lab  ·  12.1.1"
         flags: Qt.Tool | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
         transientParent: Chiaki.window
         color: "#0d1018"
@@ -127,7 +127,7 @@ Item {
                 spacing: 9
                 RowLayout {
                     Layout.fillWidth: true
-                    Caption { text: "FRAME GENERATION LAB 12.1"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
+                    Caption { text: "FRAME GENERATION LAB 12.1.1"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
                     Caption { text: lab.live ? "●  LIVE" : "●  STANDBY"; color: lab.live ? "#82e0bc" : "#98a5bc" }
                 }
                 Caption {
