@@ -356,7 +356,8 @@ private:
     std::atomic<int> labHandoffMax{0}, labPendingDrops{0}, labDecoderDrops{0};
     std::atomic<int> labScale{0}, labHz{0}, labClock{0}, labPeriod{0}, labPresent{0}, labTail{0};
     std::atomic<int> labLate{0}, labDrain{0}, labLoss{0}, labLatency{0};
-    std::atomic<bool> labFast{false};
+    std::atomic<bool> labFast{true};
+    int labJitterUs = 0;
     std::array<std::atomic<int>, 96> labHistory{};
     std::atomic<unsigned> labCursor{0};
     int labReason = 0, labCatch = 0, labBehind = 0, labLag = 0, labOmitted = 0;
