@@ -21,7 +21,7 @@
 #define FRAMELACE_VERSION "0.0.0"
 #endif
 
-static const char *kLatestReleaseUrl = "https://api.github.com/repos/supsailor/framelace/releases/latest";
+static const char *kLatestReleaseUrl = "https://api.github.com/repos/supsailor/framelace-rtx/releases/latest";
 
 static QVersionNumber versionFromTag(const QString &tag)
 {
