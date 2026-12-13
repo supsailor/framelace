@@ -20,12 +20,15 @@ jobs:
           path: Framelace-RTX
           github-token: ${{ github.token }}
           run-id: 49162882027
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - name: Verify executable and check phase calculations
         shell: pwsh
         run: |
           if ((Get-FileHash Framelace-RTX/framelace.exe).Hash -ne 'EBEA6AD0D98D71371728A32CC1FDCFC8AA0D3EBAC8D8C7DB62F53475BDCF09B2') { throw 'Unexpected build' }
           if (!(Test-Path Framelace-RTX/platforms/qwindows.dll)) { throw 'Missing Qt platform' }
-          clang++ -std=c++17 -O2 scripts/lab13-test.cpp -o lab13test.exe
+          cl /std:c++17 /EHsc /O2 scripts/lab13-test.cpp /Fe:lab13test.exe
           if ($LASTEXITCODE) { throw 'Test build failed' }
           ./lab13test.exe
           if ($LASTEXITCODE) { throw 'Clock or phase test failed' }
