@@ -27,7 +27,7 @@ class Lab121Recorder final : public QThread {
     std::deque<Sample> pending;
     std::atomic<unsigned> dropped{0};
     std::atomic<bool> stopRequested{false};
-    QString profile;
+    QString profile, pendingProfile;
     QJsonObject totals;
     std::deque<QJsonObject> recent;
     std::deque<QJsonArray> traces;
@@ -42,16 +42,17 @@ class Lab121Recorder final : public QThread {
     double now() const { return (chiaki_time_now_monotonic_us() - origin) / 1000000.0; }
     void consume(const Sample &sample) {
         const auto &s = sample.line;
-        if(s.startsWith("[lab121] profile=")) {
-            const QString key = s.section('=',1,1).section(' ',0,0);
-            if(QRegularExpression("^[a-f0-9]{1,16}$").match(key).hasMatch()) profile = key;
-        }
         QJsonObject item;
         auto matches = fields.globalMatch(s);
         while(matches.hasNext()) {
             auto m = matches.next();
             const auto key = m.captured(1);
             if(key != "profile") item.insert(key,m.captured(2).toDouble());
+        }
+        if(item.contains("input_v")) {
+            if(!totals.value("input").toObject().value("final_input").toInt())
+                totals.insert("input", item);
+            return;
         }
         double t = sample.t;
         if(item.contains("t_us")) t = (item.take("t_us").toDouble() - double(origin))/1e6;
@@ -163,7 +164,7 @@ class Lab121Recorder final : public QThread {
         const QString sub="Lab121/"+profile;
         if(!dir.mkpath(sub) || !dir.cd(sub)) return;
         const double duration=now();
-        totals["build"]="12.1";
+        totals["build"]="12.1.1";
         totals["seconds"]=duration;
         totals["final"]=final;
         totals["gaps50"]=gaps;
@@ -202,6 +203,8 @@ class Lab121Recorder final : public QThread {
             bool final;
             {
                 QMutexLocker lock(&guard);
+                if(!pendingProfile.isEmpty()) profile = pendingProfile;
+                pendingProfile.clear();
                 batch.swap(pending);
                 final=stopRequested.load();
             }
@@ -214,6 +217,12 @@ class Lab121Recorder final : public QThread {
 public:
     explicit Lab121Recorder(const QString &file):name(QFileInfo(file).completeBaseName()) {start();}
     ~Lab121Recorder() override {stopRequested=true;wait();}
+    // Hand off only the validated host hash, independently of sanitized log messages.
+    void setProfile(const QString &key) {
+        if(!QRegularExpression("^[a-f0-9]{1,16}$").match(key).hasMatch()) return;
+        QMutexLocker lock(&guard);
+        pendingProfile = key;
+    }
     void post(const QString &msg) {
         if(!(msg.startsWith("[lab12]") || msg.startsWith("[lab121]") ||
              msg.startsWith("[fgmeasure]") || msg.startsWith("[FrameLab]") ||

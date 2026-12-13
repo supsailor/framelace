@@ -5,6 +5,8 @@
 #include <QCoreApplication>
 #include <QByteArray>
 #include <QTimer>
+#include <chiaki/time.h>
+#include "labinput.hpp"
 
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 #include <SDL.h>
@@ -244,6 +246,8 @@ void ControllerManager::HandleEvents()
 {
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	SDL_Event event;
+	if(labinput::monitor().active())
+		labinput::monitor().poll(chiaki_time_now_monotonic_us(), UPDATE_INTERVAL_MS * 1000);
 	while(SDL_PollEvent(&event))
 	{
 		switch(event.type)
@@ -445,6 +449,7 @@ void Controller::EnableAnalogStickMapping(bool enabled)
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 void Controller::UpdateState(SDL_Event event)
 {
+	const uint64_t started = labinput::monitor().active() ? chiaki_time_now_monotonic_us() : 0;
 	switch(event.type)
 	{
 		case SDL_JOYAXISMOTION:
@@ -495,7 +500,9 @@ void Controller::UpdateState(SDL_Event event)
 			return;
 
 	}
+	if(started) labinput::monitor().input(started);
 	emit StateChanged();
+	if(started) labinput::monitor().processed(started, chiaki_time_now_monotonic_us());
 	manager->moved = true;
 }
 

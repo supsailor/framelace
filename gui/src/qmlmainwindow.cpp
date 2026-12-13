@@ -1,5 +1,6 @@
 #include "qmlmainwindow.h"
 #include "lab11.h"
+#include "labinput.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -2416,10 +2417,10 @@ static void placebo_log_cb(void *user, pl_log_level level, const char *msg)
         const int state = std::strcmp(msg, "Dithering disabled") == 0 ? 1 :
                           std::strcmp(msg, "Dithering to 10 bit depth") == 0 ? 2 : 0;
         if (state) {
-            static std::atomic<int> previous{0};
+            static std::atomic<unsigned> seen{0};
             static std::atomic<unsigned> suppressed{0};
             static std::atomic<uint64_t> next_log{0};
-            if (previous.exchange(state, std::memory_order_relaxed) == state) {
+            if (seen.fetch_or(unsigned(state), std::memory_order_relaxed) & unsigned(state)) {
                 suppressed.fetch_add(1, std::memory_order_relaxed);
                 const auto now = chiaki_time_now_monotonic_us();
                 auto next = next_log.load(std::memory_order_relaxed);
@@ -6352,6 +6353,7 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
             logSwapInterval(swap_us);
             this->last_swap_return_us.storeRelease(swap_us);
             this->last_present_complete_us.storeRelease(swap_us);
+            labinput::monitor().present(swap_us);
             if (startup_video_visible_pending.loadAcquire() != 0) {
                 const quint64 startup_visibility_generation = startup_video_visible_generation.loadAcquire();
                 QMetaObject::invokeMethod(this, [this, startup_visibility_generation]() {
@@ -8788,7 +8790,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         labTail.store(qRound(gap_p99 * 1000.0));
         labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lab=12.1 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
+             << " lab=12.1 lab_patch=1 jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
              << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
              << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
@@ -9817,6 +9819,7 @@ void QmlMainWindow::render()
             }
             if (present && !async_present_completion) {
                 this->last_present_complete_us.storeRelease(present_complete_us);
+                labinput::monitor().present(present_complete_us);
                 if (startup_video_visible_pending.loadAcquire() != 0) {
                     const quint64 startup_visibility_generation = startup_video_visible_generation.loadAcquire();
                     QMetaObject::invokeMethod(this, [this, startup_visibility_generation]() {

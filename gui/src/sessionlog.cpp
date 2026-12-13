@@ -69,6 +69,12 @@ void SessionLog::PrepareShutdown()
 	}
 }
 
+void SessionLog::SetHistoryProfile(const QString &key)
+{
+	if(recorder)
+		recorder->setProfile(key);
+}
+
 void SessionLog::Log(ChiakiLogLevel level, const char *msg)
 {
 	QString sanitized_msg = sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
