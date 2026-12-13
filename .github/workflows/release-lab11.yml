@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   build-win_x64:
+    if: github.event_name == 'workflow_dispatch'
     name: Windows x64 • Setup
     runs-on: windows-latest
     env:
@@ -260,7 +261,7 @@ jobs:
       - name: Deploy chiaki-ng
         run: |
           rm -rf Framelace.app Framelace.dmg
-          cp -a build/gui/chiaki.app Framelace.app
+          cp -a build/gui/framelace.app Framelace.app
           cp scripts/qtwebengine_import.qml gui/src/qml/
           $(brew --prefix)/opt/qt@6/bin/macdeployqt Framelace.app -qmldir="$PWD/gui/src/qml" -libpath=$(brew --prefix)/lib
           mkdir -p Framelace.app/Contents/Resources/vulkan/icd.d
@@ -278,17 +279,20 @@ jobs:
           install_name_tool -change /usr/local/lib/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
           install_name_tool -change @rpath/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
           install_name_tool -change /opt/homebrew/lib/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
-          install_name_tool -change /usr/local/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
-          install_name_tool -change @rpath/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
-          install_name_tool -change /opt/homebrew/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
+          install_name_tool -change /usr/local/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/framelace || true
+          install_name_tool -change @rpath/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/framelace || true
+          install_name_tool -change /opt/homebrew/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/framelace || true
           ln -s libvulkan.1.dylib Framelace.app/Contents/Frameworks/vulkan
           codesign --force --entitlements gui/entitlements.xml --deep --sign - Framelace.app
           rm -f Framelace.dmg
-          hdiutil create -srcfolder Framelace.app Framelace.dmg
+          mkdir -p disk
+          ditto Framelace.app disk/Framelace.app
+          ln -s /Applications disk/Applications
+          hdiutil create -volname "Framelace Lab 11" -format UDZO -srcfolder disk Framelace.dmg
           codesign --force --entitlements gui/entitlements.xml --deep --sign - Framelace.dmg
 
           codesign --verify --deep --strict Framelace.app
-          lipo -verify_arch arm64 Framelace.app/Contents/MacOS/chiaki
+          lipo -verify_arch arm64 Framelace.app/Contents/MacOS/framelace
           test -s Framelace.app/Contents/Resources/framelace.icns
           hdiutil verify Framelace.dmg
           mv Framelace.dmg Framelace-Lab11-macOS-arm64.dmg
@@ -300,7 +304,7 @@ jobs:
           retention-days: 14
 
   draft:
-    if: github.repository == 'supsailor/framelace' && github.ref == 'refs/heads/release-lab11'
+    if: always() && needs.build-mac_arm64_github.result == 'success' && (github.event_name == 'push' || needs.build-win_x64.result == 'success') && github.repository == 'supsailor/framelace' && github.ref == 'refs/heads/release-lab11'
     needs: [build-win_x64, build-mac_arm64_github]
     runs-on: ubuntu-latest
     permissions:
@@ -310,6 +314,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Verify identical source for tested Windows installer
+        if: github.event_name == 'push'
+        run: git diff --exit-code f3fb49d432fe25872902a41e1875e962c0416d79 HEAD -- . ':(exclude).github/workflows/release-lab11.yml'
+      - uses: actions/download-artifact@v5
+        if: github.event_name == 'push'
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49054284848
+          name: windows
+          path: dist
       - uses: actions/download-artifact@v5
         with:
           path: dist
