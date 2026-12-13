@@ -43,7 +43,7 @@ jobs:
       - name: Deploy chiaki-ng
         run: |
           rm -rf Framelace.app Framelace.dmg
-          cp -a build/gui/chiaki.app Framelace.app
+          cp -a build/gui/framelace.app Framelace.app
           cp scripts/qtwebengine_import.qml gui/src/qml/
           $(brew --prefix)/opt/qt@6/bin/macdeployqt Framelace.app -qmldir="$PWD/gui/src/qml" -libpath=$(brew --prefix)/lib
           mkdir -p Framelace.app/Contents/Resources/vulkan/icd.d
@@ -61,19 +61,20 @@ jobs:
           install_name_tool -change /usr/local/lib/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
           install_name_tool -change @rpath/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
           install_name_tool -change /opt/homebrew/lib/libSDL3.dylib @executable_path/libSDL3.dylib Framelace.app/Contents/MacOS/libSDL2-2.0.0.dylib || true
-          install_name_tool -change /usr/local/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
-          install_name_tool -change @rpath/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
-          install_name_tool -change /opt/homebrew/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/chiaki || true
+          install_name_tool -change /usr/local/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/framelace || true
+          install_name_tool -change @rpath/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/framelace || true
+          install_name_tool -change /opt/homebrew/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib Framelace.app/Contents/MacOS/framelace || true
           ln -s libvulkan.1.dylib Framelace.app/Contents/Frameworks/vulkan
           codesign --force --entitlements gui/entitlements.xml --deep --sign - Framelace.app
           rm -f Framelace.dmg
+          codesign --verify --deep --strict Framelace.app
           hdiutil create -srcfolder Framelace.app Framelace.dmg
           codesign --force --entitlements gui/entitlements.xml --deep --sign - Framelace.dmg
 
       - name: Upload chiaki-ng Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: chiaki-ng-macos_arm64-Release
+          name: Framelace-RTX-macos-arm64
           path: Framelace.dmg
           if-no-files-found: error
           retention-days: 7
