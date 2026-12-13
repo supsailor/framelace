@@ -212,7 +212,11 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 			if(gap > decoder->dec_gap_max_ms)
 				decoder->dec_gap_max_ms = gap;
 			if(gap > 50.0)
+			{
 				decoder->dec_gap_big++;
+				CHIAKI_LOGI(decoder->log, "[lab12] stage=decoder t_us=%llu gap_us=%llu",
+					(unsigned long long)now_us, (unsigned long long)(now_us - decoder->dec_last_sample_us));
+			}
 		}
 		decoder->dec_last_sample_us = now_us;
 	}

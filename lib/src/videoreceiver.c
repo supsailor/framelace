@@ -5,6 +5,7 @@
 #include "../include/chiaki/session.h"
 
 #include <string.h>
+#include <stdlib.h>
 
 // While waiting for a requested IDR frame, request it again this often, in case the request
 // or the IDR frame itself was lost; otherwise the picture would stay frozen
@@ -47,6 +48,10 @@ CHIAKI_EXPORT void chiaki_video_receiver_init(ChiakiVideoReceiver *video_receive
 	video_receiver->profile_cur = -1;
 
 	video_receiver->frame_index_cur = -1;
+	video_receiver->lab_first_unit_us = video_receiver->lab_last_unit_us = 0;
+	const char *fast_retry = getenv("FRAMELACE_LAB12_FAST_RETRY");
+	video_receiver->lab_fast_retry = fast_retry && strcmp(fast_retry, "1") == 0;
+	video_receiver->lab_retry_ms = VIDEO_IDR_RETRY_INTERVAL_MS;
 	video_receiver->frame_index_prev = -1;
 	video_receiver->frame_index_prev_complete = 0;
 
@@ -76,6 +81,7 @@ CHIAKI_EXPORT void chiaki_video_receiver_set_waiting_for_idr(ChiakiVideoReceiver
 {
 	chiaki_mutex_lock(&video_receiver->waiting_for_idr_mutex);
 	video_receiver->waiting_for_idr = waiting_for_idr;
+	video_receiver->lab_retry_ms = video_receiver->lab_fast_retry ? 250 : VIDEO_IDR_RETRY_INTERVAL_MS;
 	if(waiting_for_idr)
 		video_receiver->idr_request_last_ms = chiaki_time_now_monotonic_ms();
 	chiaki_mutex_unlock(&video_receiver->waiting_for_idr_mutex);
@@ -90,9 +96,13 @@ static void video_receiver_retry_idr_request(ChiakiVideoReceiver *video_receiver
 	chiaki_mutex_lock(&video_receiver->waiting_for_idr_mutex);
 	uint64_t now_ms = chiaki_time_now_monotonic_ms();
 	bool due = video_receiver->waiting_for_idr
-		&& now_ms - video_receiver->idr_request_last_ms >= VIDEO_IDR_RETRY_INTERVAL_MS;
+		&& now_ms - video_receiver->idr_request_last_ms >= video_receiver->lab_retry_ms;
 	if(due)
+	{
 		video_receiver->idr_request_last_ms = now_ms;
+		if(video_receiver->lab_retry_ms < VIDEO_IDR_RETRY_INTERVAL_MS)
+			video_receiver->lab_retry_ms *= 2;
+	}
 	chiaki_mutex_unlock(&video_receiver->waiting_for_idr_mutex);
 	if(!due)
 		return;
@@ -144,6 +154,12 @@ CHIAKI_EXPORT void chiaki_video_receiver_stream_info(ChiakiVideoReceiver *video_
 
 CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_receiver, ChiakiTakionAVPacket *packet)
 {
+	const uint64_t arrival = chiaki_time_now_monotonic_us();
+	const uint64_t previous = video_receiver->lab_last_unit_us;
+	video_receiver->lab_last_unit_us = arrival;
+	if(previous && arrival > previous + 50000)
+		CHIAKI_LOGI(video_receiver->log, "[lab12] stage=unit t_us=%llu gap_us=%llu frame=%u",
+			(unsigned long long)arrival, (unsigned long long)(arrival - previous), (unsigned)packet->frame_index);
 	// old frame?
 	ChiakiSeqNum16 frame_index = packet->frame_index;
 	ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
@@ -199,6 +215,7 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 		}
 
 		video_receiver->frame_index_cur = frame_index;
+		video_receiver->lab_first_unit_us = arrival;
 		err = chiaki_frame_processor_alloc_frame(&video_receiver->frame_processor, packet);
 		if(err != CHIAKI_ERR_SUCCESS)
 			CHIAKI_LOGW(video_receiver->log, "Video receiver could not allocate frame for packet.");
@@ -224,6 +241,13 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 	uint8_t *frame;
 	size_t frame_size;
 	ChiakiFrameProcessorFlushResult flush_result = chiaki_frame_processor_flush(&video_receiver->frame_processor, &frame, &frame_size);
+	const uint64_t finished = chiaki_time_now_monotonic_us();
+	const uint64_t elapsed = finished - video_receiver->lab_first_unit_us;
+	if(elapsed > 50000 || flush_result == CHIAKI_FRAME_PROCESSOR_FLUSH_RESULT_FEC_FAILED
+			|| flush_result == CHIAKI_FRAME_PROCESSOR_FLUSH_RESULT_FAILED)
+		CHIAKI_LOGI(video_receiver->log, "[lab12] stage=assembly t_us=%llu gap_us=%llu frame=%u failed=%d",
+			(unsigned long long)finished, (unsigned long long)elapsed, (unsigned)video_receiver->frame_index_cur,
+			flush_result == CHIAKI_FRAME_PROCESSOR_FLUSH_RESULT_FEC_FAILED || flush_result == CHIAKI_FRAME_PROCESSOR_FLUSH_RESULT_FAILED);
 
 	if(flush_result == CHIAKI_FRAME_PROCESSOR_FLUSH_RESULT_FAILED
 		|| flush_result == CHIAKI_FRAME_PROCESSOR_FLUSH_RESULT_FEC_FAILED)
