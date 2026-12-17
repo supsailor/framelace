@@ -63,7 +63,7 @@ set(SOURCE_FILES
 	src/systemdinhibit.cpp
 	)
 # Framelace release version: the in-app updater compares it with the latest GitHub release.
-set(FRAMELACE_VERSION "13.1.0")
+set(FRAMELACE_VERSION "13.2.0")
 string(REPLACE "." ";" FRAMELACE_VERSION_PARTS "${FRAMELACE_VERSION}")
 list(GET FRAMELACE_VERSION_PARTS 0 FRAMELACE_VERSION_MAJOR)
 list(GET FRAMELACE_VERSION_PARTS 1 FRAMELACE_VERSION_MINOR)

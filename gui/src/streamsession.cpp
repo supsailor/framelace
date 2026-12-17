@@ -2,6 +2,38 @@
 
 #include <streamsession.h>
 #include "lab11.h"
+#include "lab13clock.hpp"
+#include "labinput.hpp"
+#include <chiaki/feedbacksender.h>
+
+static void reportInputTiming(ChiakiLog *logger, bool stop)
+{
+    auto &m = labinput::monitor();
+    if(!m.active()) return;
+    const auto stats = m.snapshot(stop);
+    QString line = QStringLiteral("[lab121] input_v=1 final_input=%1 missed=%2 pending=%3")
+        .arg(int(stop)).arg(qulonglong(stats.dropped)).arg(qulonglong(stats.pending));
+    auto add = [&](QString key, const labinput::Metric &metric) {
+        auto field = [&](const char *suffix, uint64_t value) {
+            line += " " + key + suffix + "=" + QString::number(qulonglong(value));
+        };
+        field("_n", metric.count);
+        field("_avg_us", metric.count ? metric.sum / metric.count : 0);
+        field("_p95ub_us", metric.p95Upper());
+        field("_max_us", metric.peak);
+        field("_stalls", metric.stalls);
+    };
+    add("poll",stats.poll);
+    add("jitter",stats.jitter);
+    add("processing",stats.processing);
+    add("queue",stats.queue);
+    add("dispatch",stats.dispatch);
+    add("input_present",stats.present);
+    const auto &p = stats.poll;
+    line += " polling_hz=" + QString::number(p.sum ? 1000000.0*p.count/p.sum : 0,'f',2);
+    CHIAKI_LOGI(logger, "%s", line.toUtf8().constData());
+}
+
 #include <QSettings>
 #include <QDebug>
 #include <settings.h>
@@ -495,7 +527,8 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
         autoKey = QStringLiteral("lab11/local1080/") + QString::number(qHash(host, 0));
         startRate = qBound(15000, QSettings().value(autoKey, 30000).toInt(), 50000);
         chiaki_connect_info.video_profile.bitrate = startRate;
-        qInfo() << "[Lab11] Auto start kbps" << startRate;
+        labStartKbps = labNextKbps = startRate;
+        qInfo() << "[Lab13.2] Auto start kbps" << startRate;
     }
 	chiaki_connect_info.video_profile_auto_downgrade = true;
 	chiaki_connect_info.enable_keyboard = false;
@@ -708,25 +741,25 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		ConnectRumbleHaptics();
 	}
 	UpdateGamepads();
+    auto *inputTimer = new QTimer(this);
+    connect(inputTimer, &QTimer::timeout, this, [this]() {
+        if(connected) reportInputTiming(GetChiakiLog(), false);
+    });
+    inputTimer->start(10000);
 	QTimer *packet_loss_timer = new QTimer(this);
 	packet_loss_timer->setInterval(200);
 	packet_loss_timer->start();
-	connect(packet_loss_timer, &QTimer::timeout, this, [this, autoKey, startRate, samples=0, bad=0, clean=0, saved=startRate]() mutable {
-        if (!autoKey.isEmpty() && measured_bitrate > 0) {
-            double loss11 = session.stream_connection.congestion_control.packet_loss;
-            bad += loss11 >= 0.01;
-            clean = loss11 < 0.001 ? clean + 1 : 0;
-            if (++samples >= 25) {
-                int next = lab11::recommend(startRate, saved, bad, clean);
-                if (next != saved) {
-                    QSettings().setValue(autoKey, next);
-                    qInfo() << "[Lab11] Auto next session kbps" << next << "bad samples" << bad;
-                    saved = next;
-                }
-                samples = bad = 0;
+	connect(packet_loss_timer, &QTimer::timeout, this, [this, autoKey, rate=lab13::LocalRate{}]() mutable {
+        if (connected && !autoKey.isEmpty() && measured_bitrate > 0) {
+            const int next = rate.sample(labStartKbps, labNextKbps, session.stream_connection.congestion_control.packet_loss);
+            if (next != labNextKbps) {
+                labNextKbps = next;
+                QSettings().setValue(autoKey, next);
+                qInfo() << "[Lab13.2] next session kbps" << next;
+                emit labRateChanged();
             }
         }
-		if(packet_loss_history.size() > 10)
+        if(packet_loss_history.size() > 10)
 			packet_loss_history.takeFirst();
 		packet_loss_history.append(session.stream_connection.congestion_control.packet_loss);
 		double packet_loss = 0;
@@ -790,6 +823,7 @@ StreamSession::~StreamSession()
 	StopSdeckHaptics();
 #endif
 
+	reportInputTiming(GetChiakiLog(), true);
 	// Prepare log for shutdown BEFORE joining session threads
 	// This prevents crashes from log callbacks during shutdown
 	log.PrepareShutdown();
@@ -2508,6 +2542,13 @@ void StreamSession::Event(ChiakiEvent *event)
 	switch(event->type)
 	{
 		case CHIAKI_EVENT_CONNECTED:
+            if(!qEnvironmentVariableIsSet("FRAMELACE_DISABLE_HISTORY") &&
+               !qEnvironmentVariableIsSet("FRAMELACE_DISABLE_INPUT_TIMING")) {
+                labinput::monitor().start(chiaki_time_now_monotonic_us());
+                chiaki_feedback_sender_set_timing(&session.stream_connection.feedback_sender,
+                    [](uint64_t q, uint64_t b, uint64_t e) { labinput::monitor().sent(q,b,e); });
+            }
+            CHIAKI_LOGI(GetChiakiLog(), "[lab121] initial_rtt_us=%llu", (unsigned long long)session.rtt_us);
 			connect_timer.invalidate();
 			connected = true;
 			emit ConnectedChanged();
@@ -2520,6 +2561,7 @@ void StreamSession::Event(ChiakiEvent *event)
 			}
 			connected = false;
 			emit ConnectedChanged();
+			reportInputTiming(GetChiakiLog(), true);
 			emit SessionQuit(event->quit.reason, event->quit.reason_str ? QString::fromUtf8(event->quit.reason_str) : QString());
 			break;
 		case CHIAKI_EVENT_REGIST:

@@ -23,3 +23,37 @@ inline int firstPhase(int expired, int count) {
     return expired < 0 ? 0 : (expired > count ? count : expired);
 }
 }
+
+namespace lab13 {
+// Network silence is not motion. Only bypass interpolation for a hard gap.
+inline bool discontinuity(double ms, double nominal) {
+    return nominal > 0 && ms >= nominal * 2.5;
+}
+// Each sample represents 200 ms. Set a recommendation for the next local
+// connection only. Never reconnect in play or compound cuts on a fixed stream.
+struct LocalRate {
+    int samples = 0, bad = 0, severe = 0, clean = 0, previousBad = 0;
+    int sample(int start, int saved, double loss) {
+        if (!(loss >= 0 && loss <= 1)) return saved;
+        bad += loss >= .01;
+        severe += loss >= .04;
+        clean = loss < .001 ? (clean < 450 ? clean + 1 : clean) : 0;
+        if (++samples < 25) return saved;
+        int result = saved;
+        if (severe >= 4 || (bad >= 6 && previousBad >= 6)) {
+            const int cut = start * 4 / 5;
+            if (cut < result) result = cut;
+        } else if (bad >= 4 && previousBad >= 4) {
+            const int cut = start * 9 / 10;
+            if (cut < result) result = cut;
+        } else if (bad >= 4 && saved > start) {
+            result = start;
+        } else if (clean >= 450 && saved >= start) {
+            result = start + 2500;
+        }
+        previousBad = bad;
+        samples = bad = severe = 0;
+        return result < 15000 ? 15000 : result > 50000 ? 50000 : result;
+    }
+};
+}

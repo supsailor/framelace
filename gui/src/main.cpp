@@ -127,7 +127,7 @@ int real_main(int argc, char *argv[])
 	QGuiApplication::setOrganizationName("Framelace");
 	QGuiApplication::setApplicationName("Framelace");
 	QGuiApplication::setApplicationVersion(FRAMELACE_VERSION);
-	QGuiApplication::setApplicationDisplayName("Framelace RTX · Lab 13.1 Alpha");
+	QGuiApplication::setApplicationDisplayName("Framelace RTX · Lab 13.2 Alpha");
 #if defined(Q_OS_MACOS)
 	// Use a plain CAMetalLayer for Vulkan windows. Qt's own layer presents in step with each
 	// live resize, but our swapchain presents from the render thread, so every resize step
@@ -266,7 +266,7 @@ int real_main(int argc, char *argv[])
 		app.installTranslator(&translator);
 	Settings alt_settings(parser.isSet(profile_option) ? "" : settings.GetCurrentProfile());
 	if(!settings.GetCurrentProfile().isEmpty())
-		QGuiApplication::setApplicationDisplayName(QString("Framelace RTX · Lab 13.1 Alpha · %1").arg(settings.GetCurrentProfile()));
+		QGuiApplication::setApplicationDisplayName(QString("Framelace RTX · Lab 13.2 Alpha · %1").arg(settings.GetCurrentProfile()));
 	bool use_alt_settings = false;
 	if(!parser.isSet(profile_option))
 		use_alt_settings = true;

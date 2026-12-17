@@ -1,5 +1,6 @@
 #include "qmlmainwindow.h"
 #include "lab11.h"
+#include "labinput.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -5637,6 +5638,8 @@ renderer_backend_ready:
         if ((flags & 3) == 3) flags &= ~3;
         if (!labOFA && !(flags & 3)) flags |= 1;
         labRequest.store(flags | (settings->GetFrameGenMultiplier() == 4 ? 8 : 0));
+        labScale.store(qBound(0, prefs.value("FrameLab/scale", 0).toInt(), 6));
+        labFast.store(prefs.value("FrameLab/fast", true).toBool());
         vsrDetail.store(qBound(0, prefs.value("FrameLab/vsrDetail", 1).toInt(), 2));
         if (!qEnvironmentVariableIsSet("FRAMELACE_VSR"))
             vsrRequested.store(prefs.value("FrameLab/vsr", false).toBool());
@@ -7940,7 +7943,7 @@ QVariantMap QmlMainWindow::labStatus() const
         {"dwm", labPeriod.load() > 0 ? 1000000.0 / labPeriod.load() : 0.0},
         {"history", history}, {"present", labPresent.load()/100.0}, {"tail", labTail.load()/1000.0},
         {"late", labLate.load()}, {"drain", labDrain.load()}, {"loss", labLoss.load()},
-        {"fast", labFast.load()}, {"latency", labLatency.load()/1000.0},
+        {"recoveries", labRecoveries.load()}, {"fast", labFast.load()}, {"latency", labLatency.load()/1000.0},
         {"detailLevel", vsrDetail.load()}, {"vsr", vsr}, {"spatial", spatialFilterName()}, {"requested", name(flags)},
         {"pending", frame_interp && current != flags},
         {"active", name(shown) + (shown & 16 ? QStringLiteral(" 8x") : shown & 8 ? QStringLiteral(" 4x") : QStringLiteral(" 2x"))
@@ -7959,7 +7962,25 @@ void QmlMainWindow::labAction(int key)
     auto *prefs = backend->qmlSettings();
     int flags = labRequest.load();
     QString notice;
-    if (key == 41) {
+    if (key == 54 || key == 55) {
+        if (!frame_interp) return;
+        const bool video = key == 55;
+        QSettings options;
+        labScale.store(3);
+        labFast.store(true);
+        vsrRequested.store(video);
+        if (video) {
+            vsrDetail.store(2);
+            options.setValue("FrameLab/vsrDetail", 2);
+        }
+        options.setValue("FrameLab/scale", 3);
+        options.setValue("FrameLab/fast", true);
+        options.setValue("FrameLab/vsr", video);
+        if (!(flags & 8) || (flags & 16)) prefs->setFrameGenMultiplier(4);
+        labRequest.store(2 | 4 | 8);
+        options.setValue("FrameLab/profile", 6);
+        qCInfo(chiakiGui) << "[Lab13.2] 120 preset" << (video ? "VSR detail+" : "CNN16");
+    } else if (key == 41) {
         if (labScanning) return;
         const QString path = qEnvironmentVariable("ProgramFiles") + QStringLiteral("/NVIDIA Corporation/FrameViewSDK/bin/PresentMon_x64.exe");
         if (!QFile::exists(path)) {
@@ -8018,9 +8039,11 @@ void QmlMainWindow::labAction(int key)
             QStringLiteral("--output_stdout"), QStringLiteral("--v1_metrics")});
     } else if ((key >= 30 && key <= 34) || key == 39 || key == 40) {
         labScale.store(key == 39 ? 5 : key == 40 ? 6 : key - 30);
+        QSettings().setValue("FrameLab/scale", labScale.load());
         qCInfo(chiakiGui) << "[FrameLab] base scaler" << labScale.load();
     } else if (key == 35) {
         labFast.store(!labFast.load());
+        QSettings().setValue("FrameLab/fast", labFast.load());
         qCInfo(chiakiGui) << "[FrameLab] low latency" << labFast.load();
     } else if (key >= 51 && key <= 53) {
         vsrDetail.store(key - 51);
@@ -8144,6 +8167,8 @@ void QmlMainWindow::fgReset()
     fg_last_due_us = 0;
     fg_last_frame_us = 0;
     labJitterUs = 0;
+    labRecoveries.store(0);
+    lab13_clock = {};
     fg_tick_scheduled_us = 0;
     fg_shown_due_us = 0;
     fg_lag_ema_us = 0.0;
@@ -8247,9 +8272,12 @@ qint64 QmlMainWindow::fgCaptureTime(qint64 src_us, qint64 now_us)
 
 void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qint64 in_us, bool capture_mode)
 {
+    bool hardGap = false;
     bool catch_up = false;
     if (fg_last_frame_us > 0) {
         const double dt_ms = (now_us - fg_last_frame_us) / 1000.0;
+        const double nominal = stream_configured_frame_interval_ms > 0 ? stream_configured_frame_interval_ms : 33.333;
+        hardGap = !capture_mode && labFast.load() && lab13::discontinuity(dt_ms, nominal);
         labJitterUs = lab11::jitter(labJitterUs, int(std::fabs(dt_ms - fg_interval_ms)*1000.0));
         if (dt_ms > 5.0 && dt_ms < 100.0)
             fg_interval_ms = fg_interval_ms * 0.95 + dt_ms * 0.05;
@@ -8271,7 +8299,22 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
 #endif
     }
     fg_last_frame_us = now_us;
-    if (catch_up) {
+    if (hardGap) {
+        // Do not warp the last pre-stall image into a new scene or replay
+        // stale generated phases. Keep fg_shown alive until normal replacement.
+        ++labRecoveries;
+        fg_mids_left = 0;
+        fg_hold_until_us = fg_hold_in_us = 0;
+        if (fg_has_pending_real) {
+            pl_unmap_avframe(placeboGpu(), &fg_pending_real);
+            fg_pending_real = {};
+            fg_has_pending_real = false;
+            fg_stat_skipped++;
+        }
+        fg_interval_ms = stream_configured_frame_interval_ms > 0 ? stream_configured_frame_interval_ms : 33.333;
+        lab13_clock = {};
+    }
+    if (catch_up || hardGap) {
         for (auto &q : fg_queue) {
             pl_unmap_avframe(placeboGpu(), &q.frame);
             fg_stat_skipped++;
@@ -8429,7 +8472,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         due = lab13_clock.next(now_us, period, !fg_last_due_us || catch_up || fg_drain);
     } else lab13_clock = {};
 #endif
-    fg_queue.push_back({frame, due, in_us, slot_us, gap});
+    fg_queue.push_back({frame, due, in_us, slot_us, gap, hardGap});
     fg_last_due_us = due;
 }
 
@@ -8542,7 +8585,7 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
         // Still interpolate when draining (keeps the interpolator's history
         // in step), but show the real frame now instead of mid + real.
         const int expired = next.slot_us ? 0 : lab11::skip(now_us - next.due_us, half_us, fg_mid_count);
-        if (a && (expired == fg_mid_count || (next.in_us > 0 && now_us - next.in_us >= 40000))) {
+        if (a && (next.discontinuity || expired == fg_mid_count || (next.in_us > 0 && now_us - next.in_us >= 40000))) {
             fg_drain = true;
             labReason = 3;
         }
@@ -8690,6 +8733,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         }
     }
     if (meas_new_image) {
+        labinput::monitor().present(present_us);
         meas_new_image = false;
         if (meas_last_image_us > 0 && present_us > meas_last_image_us && meas_gap_ms.size() < 4096)
             {
@@ -8792,10 +8836,10 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         labTail.store(qRound(gap_p99 * 1000.0));
         labLatency.store(qRound(lat_avg * 1000.0));
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
-             << " lab=13.1 pacing13=" << lab13_pacing << " jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
+             << " lab=13.2 pacing13=" << lab13_pacing << " jitter_us=" << labJitterUs << " fast=" << labFast.load() << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
              << " lat_p95_ms=" << measPercentile(meas_lat_ms, 0.95) << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
-             << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
+             << " recoveries_total=" << labRecoveries.load() << " vp_filter=" << spatialFilter.load() << " present_rate=" << labPresent.load()/100.0 << " img_n=" << meas_gap_ms.size()
              << " img_gap_p50_ms=" << gap_p50 << " img_gap_p99_ms=" << gap_p99
              << " img_gap_max_ms=" << gap_max << " hitches=" << hitches << " stalls=" << stalls
              << " lost=" << lost << " slot_ms=" << expected_ms
@@ -10095,7 +10139,7 @@ void QmlMainWindow::render()
                                                fsr_hook, fsrcnnx_hook_8, fsrcnnx_hook_16);
         }
     }
-    const int scale = frame_interp ? labScale.load() : 0;
+    const int scale = labScale.load();
     bool labStatusVsr = false;
 #ifdef Q_OS_WIN
     labStatusVsr = vsrRequested.load();
@@ -10139,7 +10183,7 @@ void QmlMainWindow::render()
 #ifdef Q_OS_WIN
     // Never mutate FG-owned surfaces. Scale only the selected presentation frame.
     struct pl_frame vsrOutput{};
-    if (vsrRequested.load()) {
+    if (labStatusVsr) {
         filterId = 6;
         if (bypass_frame_queue && placebo_vulkan && direct_render_frame.num_planes > 0 &&
             video_mode == VideoMode::Normal &&
@@ -10180,14 +10224,23 @@ vec4 hook() {
     float span = hi-lo;
     float gain = FL_GAIN * smoothstep(0.012,0.06,span)
                * (1.0-0.8*smoothstep(0.20,0.65,span));
-    float diff = gain * (y-0.25*(a+b+d+e));
-    float delta = clamp(diff,max(lo-y,-0.055),min(hi-y,0.055));
+    float nearMean = 0.25*(a+b+d+e);
+    float farMean = 0.25*(flY(HOOKED_texOff(vec2(-2.0,0.0))) +
+                          flY(HOOKED_texOff(vec2(2.0,0.0))) +
+                          flY(HOOKED_texOff(vec2(0.0,-2.0))) +
+                          flY(HOOKED_texOff(vec2(0.0,2.0))));
+    // Restore wider soft edges, with small bounded headroom at local
+    // extrema. Suppress overshoot on subtitles and high-contrast HUD.
+    float soft = 1.0-smoothstep(0.10,0.32,span);
+    float room = min(span*0.16,0.013)*soft;
+    float diff = gain * ((y-nearMean) + 0.32*soft*(nearMean-farMean));
+    float delta = clamp(diff,max(lo-y-room,-0.055),min(hi-y+room,0.055));
     return vec4(clamp(c.rgb+vec3(delta),0.0,1.0),c.a);
 }
 )GLSL";
                             shader.replace("FL_GAIN", idx ? "1.25" : "0.75");
                             detailHooks[idx] = pl_mpv_user_shader_parse(placeboGpu(), shader.constData(), shader.size());
-                            qCInfo(chiakiGui) << "[Lab13.1] detail" << level << "parsed" << bool(detailHooks[idx]);
+                            qCInfo(chiakiGui) << "[Lab13.2] detail" << level << "parsed" << bool(detailHooks[idx]);
                         }
                         if (detailHooks[idx]) {
                             fsrcnnx_hook = detailHooks[idx];
@@ -10292,7 +10345,7 @@ vec4 hook() {
         params.hooks = nullptr;
         pl_mpv_user_shader_destroy(&detailHooks[filterId - 13]);
         spatialFilter.store(4);
-        qCWarning(chiakiGui) << "[Lab13.1] detail disabled after shader failure";
+        qCWarning(chiakiGui) << "[Lab13.2] detail disabled after shader failure";
         labRendered = renderLabFrame();
     }
     if (!labRendered && nisActive && filterId == 9) {

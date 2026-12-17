@@ -20,7 +20,7 @@ Item {
     Window {
         id: lab
         visible: false
-        title: "Framelace RTX   /   Frame Generation Lab  ·  13.1 Alpha"
+        title: "Framelace RTX   /   Frame Generation Lab  ·  13.2 Alpha"
         flags: Qt.Tool | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
         transientParent: Chiaki.window
         color: "#0d1018"
@@ -31,6 +31,7 @@ Item {
         Material.theme: Material.Dark
         Material.accent: "#88b4ff"
         readonly property var stateData: Chiaki.window.labStatus
+        readonly property bool preset120: stateData.multiplier === 4 && stateData.fast && stateData.guard && stateData.mode === 2
         readonly property bool live: !!Chiaki.session && Chiaki.window.hasVideo
         readonly property bool ru: Qt.locale().name.indexOf("ru") === 0
         function t(r, en) { return ru ? r : en }
@@ -127,8 +128,22 @@ Item {
                 spacing: 9
                 RowLayout {
                     Layout.fillWidth: true
-                    Caption { text: "FRAME GENERATION LAB 13.1 ALPHA"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
+                    Caption { text: "FRAME GENERATION LAB 13.2 ALPHA"; font.letterSpacing: 1.4; font.weight: Font.Bold; color: "#97baff"; Layout.fillWidth: true }
                     Caption { text: lab.live ? "●  LIVE" : "●  STANDBY"; color: lab.live ? "#82e0bc" : "#98a5bc" }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: lab.stateData.available
+                    Choice {
+                        text: "120 · FSRCNNX 16"
+                        selected: !lab.stateData.vsr && lab.stateData.scale === 3 && lab.preset120
+                        onClicked: lab.change(54)
+                    }
+                    Choice {
+                        text: "120 · VSR Detail+"
+                        selected: lab.stateData.vsr && lab.stateData.detailLevel === 2 && lab.preset120
+                        onClicked: lab.change(55)
+                    }
                 }
                 Caption {
                     text: lab.t("Интерполяция", "Interpolation")
@@ -187,7 +202,7 @@ Item {
                 }
                 LineToggle {
                     name: lab.t("Минимальная задержка", "Low latency")
-                    detail: lab.t("Без буфера FG и сглаживания времени прихода", "Bypass FG buffer and arrival smoothing")
+                    detail: lab.t("Без буфера FG, сброс после пауз", "Skip FG buffer and reset after gaps")
                     value: lab.stateData.fast
                     onFlip: lab.change(35)
                 }
@@ -263,6 +278,9 @@ Item {
                                 [lab.t("Задержка в приложении", "App latency"), lab.stateData.latency ? lab.stateData.latency.toFixed(1) + " ms" : "…"],
                                 [lab.t("Опоздания / пропуски FG / вход", "Late / FG omitted / source gaps"), lab.stateData.late + " / " + lab.stateData.drain + " / " + lab.stateData.loss],
                                 [lab.t("Исходные + созданные", "Source + generated"), lab.stateData.real.toFixed(1) + " + " + lab.stateData.generated.toFixed(1) + " FPS"],
+                                [lab.t("Восстановления после пауз", "Gap recoveries"), String(lab.stateData.recoveries)],
+                                [lab.t("Поток / потери", "Stream / loss"), Chiaki.session ? Chiaki.session.measuredBitrate.toFixed(1) + " Mbps / " + (100*Chiaki.session.averagePacketLoss).toFixed(2) + "%" : "—"],
+                                [lab.t("Авто · старт → следующий", "Auto · start → next"), Chiaki.session && Chiaki.session.labStartKbps ? (Chiaki.session.labStartKbps/1000).toFixed(1) + " → " + (Chiaki.session.labNextKbps/1000).toFixed(1) + " Mbps" : "—"],
                                 [lab.t("Планировщик p95", "Frame interval p95"), lab.stateData.p95.toFixed(2) + " ms"],
                                 [lab.t("GPU на пару кадров", "GPU per pair"), lab.stateData.gpu < 0 ? "—" : lab.stateData.gpu.toFixed(2) + " ms"],
                                 [lab.t("Спорные блоки", "Inconsistent flow"), lab.stateData.bad < 0 ? "—" : lab.stateData.bad.toFixed(1) + "%"],

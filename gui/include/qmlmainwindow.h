@@ -361,6 +361,7 @@ private:
     std::atomic<int> labScale{0}, labHz{0}, labClock{0}, labPeriod{0}, labPresent{0}, labTail{0};
     std::atomic<int> labLate{0}, labDrain{0}, labLoss{0}, labLatency{0};
     std::atomic<bool> labFast{true};
+    std::atomic<int> labRecoveries{0};
     int labJitterUs = 0;
     std::array<std::atomic<int>, 96> labHistory{};
     std::atomic<unsigned> labCursor{0};
@@ -372,7 +373,7 @@ private:
     void applyLabMode();
     // slot_us: vblank the mid frame is shown at (VSync pacing; 0 = timer pacing);
     // gap: the frame came too late for the slot after the previous frame.
-    struct FgQueued { struct pl_frame frame; qint64 due_us; qint64 in_us; qint64 slot_us; bool gap; };
+    struct FgQueued { struct pl_frame frame; qint64 due_us; qint64 in_us; qint64 slot_us; bool gap; bool discontinuity; };
     std::deque<FgQueued> fg_queue;
     struct pl_frame fg_shown = {};        // last real frame displayed (interpolation source)
     struct pl_frame fg_pending_real = {}; // frame whose mid is on screen, real still due

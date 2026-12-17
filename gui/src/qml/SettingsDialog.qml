@@ -3345,7 +3345,7 @@ DialogView {
 
                     C.Button {
                         id: aboutButton
-                        text: qsTr("About Framelace RTX · Lab 13.1 Alpha")
+                        text: qsTr("About Framelace RTX · Lab 13.2 Alpha")
                         onClicked: aboutDialog.open()
                         Material.roundedScale: Material.SmallScale
                     }
@@ -3406,7 +3406,7 @@ DialogView {
             parent: Overlay.overlay
             x: Math.round((root.width - width) / 2)
             y: Math.round((root.height - height) / 2)
-            title: qsTr("About Framelace RTX · Lab 13.1 Alpha")
+            title: qsTr("About Framelace RTX · Lab 13.2 Alpha")
             modal: true
             standardButtons: Dialog.Ok
             Material.roundedScale: Material.MediumScale
@@ -3429,7 +3429,7 @@ DialogView {
                     Layout.preferredWidth: 400
                     verticalAlignment: Text.AlignTop
                     wrapMode: Text.Wrap
-                    text: "<h1>Framelace RTX</h1> Lab 13.1 Alpha · %1
+                    text: "<h1>Framelace RTX</h1> Lab 13.2 Alpha · %1
                         <h2>Fork of chiaki-ng</h2> by Street Pea
                         <h2>Fork of Chiaki</h2> by Florian Markl at version 2.1.1
 

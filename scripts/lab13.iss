@@ -15,7 +15,7 @@
 ; (To generate a new GUID, click Tools | Generate GUID inside the IDE.)
 AppId={{2996279E-B5B6-4402-88E4-F83DC0279761}
 AppName={#MyAppName}
-AppVersion=13.1.0
+AppVersion=13.2.0
 ;AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
@@ -39,7 +39,7 @@ LicenseFile=..\LICENSES\AGPL-3.0-only-OpenSSL.txt
 PrivilegesRequired=lowest
 CloseApplications=no
 DisableWelcomePage=yes
-OutputBaseFilename=Framelace-RTX-Lab-13.1.0-Windows-x64-setup
+OutputBaseFilename=Framelace-RTX-Lab-13.2.0-Windows-x64-setup
 OutputDir=..
 SetupIconFile=..\gui\framelace.ico
 Compression=lzma

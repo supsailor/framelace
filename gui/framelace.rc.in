@@ -23,12 +23,12 @@ BEGIN
         BEGIN
             VALUE "Comments", "Framelace, a fork of chiaki-ng"
             VALUE "CompanyName", "Stret Pea"
-            VALUE "FileDescription", "Framelace RTX Lab 13.1 Alpha"
+            VALUE "FileDescription", "Framelace RTX Lab 13.2 Alpha"
             VALUE "FileVersion", VER_FILEVERSION_STR
-            VALUE "InternalName", "Framelace RTX Lab 13.1 Alpha"
+            VALUE "InternalName", "Framelace RTX Lab 13.2 Alpha"
             VALUE "LegalCopyright", "AGPLv3 Stret Pea 2022"
             VALUE "OriginalFilename", "framelace.exe"
-            VALUE "ProductName", "Framelace RTX Lab 13.1 Alpha"
+            VALUE "ProductName", "Framelace RTX Lab 13.2 Alpha"
             VALUE "ProductVersion", VER_PRODUCTVERSION_STR
         END
     END

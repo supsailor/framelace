@@ -161,7 +161,9 @@ class StreamSession : public QObject
 	Q_OBJECT
 	Q_PROPERTY(QString host READ GetHost CONSTANT)
 	Q_PROPERTY(bool connected READ GetConnected NOTIFY ConnectedChanged)
-	Q_PROPERTY(double measuredBitrate READ GetMeasuredBitrate NOTIFY MeasuredBitrateChanged)
+	Q_PROPERTY(int labStartKbps MEMBER labStartKbps CONSTANT)
+    Q_PROPERTY(int labNextKbps MEMBER labNextKbps NOTIFY labRateChanged)
+    Q_PROPERTY(double measuredBitrate READ GetMeasuredBitrate NOTIFY MeasuredBitrateChanged)
 	Q_PROPERTY(double averagePacketLoss READ GetAveragePacketLoss NOTIFY AveragePacketLossChanged)
 	Q_PROPERTY(bool muted READ GetMuted WRITE SetMuted NOTIFY MutedChanged)
 	Q_PROPERTY(bool cantDisplay READ GetCantDisplay NOTIFY CantDisplayChanged)
@@ -186,7 +188,8 @@ class StreamSession : public QObject
 		int input_block;
 		QString host;
 		int audio_volume;
-		double measured_bitrate = 0;
+		int labStartKbps = 0, labNextKbps = 0;
+    double measured_bitrate = 0;
 		double average_packet_loss = 0;
 		int32_t frames_lost = 0;
 		int32_t pending_frames_lost = 0;
@@ -438,7 +441,8 @@ class StreamSession : public QObject
 		void AutoRegistSucceeded(const ChiakiRegisteredHost &host);
 		void NicknameReceived(QString nickname);
 		void ConnectedChanged();
-		void MeasuredBitrateChanged();
+		void labRateChanged();
+    void MeasuredBitrateChanged();
 		void AveragePacketLossChanged();
 		void FramesLostChanged();
 		void MutedChanged();

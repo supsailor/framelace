@@ -48,6 +48,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_init(ChiakiFeedbackSender *
 	feedback_sender->history_packet_begin = 0;
 	feedback_sender->history_packet_len = 0;
 	feedback_sender->should_stop = false;
+	feedback_sender->timing = NULL;
+	feedback_sender->state_queued_us = 0;
+	memset(feedback_sender->history_queued_us, 0, sizeof(feedback_sender->history_queued_us));
 	feedback_sender->controller_state_changed = false;
 	feedback_sender->history_dirty = false;
 	feedback_sender->history_last_size = 0;
@@ -95,6 +98,14 @@ CHIAKI_EXPORT void chiaki_feedback_sender_fini(ChiakiFeedbackSender *feedback_se
 	chiaki_feedback_history_buffer_fini(&feedback_sender->history_buf);
 }
 
+CHIAKI_EXPORT void chiaki_feedback_sender_set_timing(ChiakiFeedbackSender *sender, ChiakiFeedbackTiming timing)
+{
+	if(chiaki_mutex_lock(&sender->state_mutex) != CHIAKI_ERR_SUCCESS)
+		return;
+	sender->timing = timing;
+	chiaki_mutex_unlock(&sender->state_mutex);
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_set_controller_state(ChiakiFeedbackSender *feedback_sender, ChiakiControllerState *state)
 {
 	ChiakiErrorCode err = chiaki_mutex_lock(&feedback_sender->state_mutex);
@@ -110,6 +121,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_set_controller_state(Chiaki
 	feedback_sender->controller_state = *state;
 	feedback_sender_record_history(feedback_sender, &feedback_sender->controller_state_history_prev, &feedback_sender->controller_state);
 	feedback_sender->controller_state_history_prev = feedback_sender->controller_state;
+	// Only the latest coalesced state reaches the transport.
+	feedback_sender->state_queued_us = feedback_sender->timing ? chiaki_time_now_monotonic_us() : 0;
 	feedback_sender->controller_state_changed = true;
 
 	chiaki_mutex_unlock(&feedback_sender->state_mutex);
@@ -192,6 +205,7 @@ static void feedback_sender_flush_history_locked(ChiakiFeedbackSender *feedback_
 	// the newest event in the packet took the number before the next one
 	ChiakiSeqNum16 seq_num = (ChiakiSeqNum16)(feedback_sender->history_seq_num - 1);
 
+	feedback_sender->history_queued_us[packet_index] = feedback_sender->timing ? chiaki_time_now_monotonic_us() : 0;
 	if(feedback_sender->history_packet_len < CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE)
 	{
 		feedback_sender->history_packet_sizes[packet_index] = packet_size;
@@ -283,6 +297,8 @@ static void *feedback_sender_thread_func(void *user)
 		uint64_t now_ms = chiaki_time_now_monotonic_ms();
 		bool send_feedback_state = now_ms - last_feedback_state_ms >= FEEDBACK_STATE_TIMEOUT_MAX_MS;
 		ChiakiControllerState state_now = feedback_sender->controller_state;
+		ChiakiFeedbackTiming timing = feedback_sender->timing;
+		uint64_t state_us = 0, history_us = 0;
 		bool send_feedback_history = false;
 		uint8_t history_buf[CHIAKI_FEEDBACK_HISTORY_PACKET_BUF_SIZE];
 		size_t history_buf_size = 0;
@@ -291,6 +307,7 @@ static void *feedback_sender_thread_func(void *user)
 
 		if(feedback_sender->controller_state_changed)
 		{
+			state_us = feedback_sender->state_queued_us;
 			// TODO: FEEDBACK_STATE_TIMEOUT_MIN_MS
 			feedback_sender->controller_state_changed = false;
 			send_feedback_state = true;
@@ -303,6 +320,7 @@ static void *feedback_sender_thread_func(void *user)
 		if(feedback_sender->history_packet_len > 0)
 		{
 			size_t packet_index = feedback_sender->history_packet_begin;
+			history_us = feedback_sender->history_queued_us[packet_index];
 			history_buf_size = feedback_sender->history_packet_sizes[packet_index];
 			history_event_count = feedback_sender->history_packet_event_counts[packet_index];
 			history_packet_seq_num = feedback_sender->history_packet_seq_nums[packet_index];
@@ -334,10 +352,18 @@ static void *feedback_sender_thread_func(void *user)
 		chiaki_mutex_unlock(&feedback_sender->state_mutex);
 
 		if(send_feedback_state)
+		{
+			const uint64_t begin = timing && state_us ? chiaki_time_now_monotonic_us() : 0;
 			feedback_sender_send_state(feedback_sender, &state_now);
+			if(begin) timing(state_us, begin, chiaki_time_now_monotonic_us());
+		}
 
 		if(send_feedback_history)
+		{
+			const uint64_t begin = timing && history_us ? chiaki_time_now_monotonic_us() : 0;
 			feedback_sender_send_history_packet(feedback_sender, history_packet_seq_num, history_event_count, history_buf, history_buf_size);
+			if(begin) timing(history_us, begin, chiaki_time_now_monotonic_us());
+		}
 
 		err = chiaki_mutex_lock(&feedback_sender->state_mutex);
 		if(err != CHIAKI_ERR_SUCCESS)
