@@ -7932,6 +7932,12 @@ QVariantMap QmlMainWindow::labStatus() const
     const unsigned cursor = labCursor.load();
     if (labVisible.load()) for (unsigned i = 0; i < 96; ++i)
         history.append(labHistory[(cursor + i) % 96].load() / 1000.0);
+    labinput::Stats inputStats{};
+    if (labVisible.load() && labinput::monitor().active())
+        inputStats = labinput::monitor().snapshot();
+    const auto meanMs = [](const labinput::Metric &metric) {
+        return metric.count ? double(metric.sum) / metric.count / 1000.0 : -1.0;
+    };
     bool vsr = false;
 #ifdef Q_OS_WIN
     vsr = vsrRequested.load();
@@ -7943,6 +7949,8 @@ QVariantMap QmlMainWindow::labStatus() const
         {"dwm", labPeriod.load() > 0 ? 1000000.0 / labPeriod.load() : 0.0},
         {"history", history}, {"present", labPresent.load()/100.0}, {"tail", labTail.load()/1000.0},
         {"late", labLate.load()}, {"drain", labDrain.load()}, {"loss", labLoss.load()},
+        {"inputPresent", meanMs(inputStats.present)}, {"sendQueue", meanMs(inputStats.queue)},
+        {"pollMs", meanMs(inputStats.poll)}, {"inputDispatch", meanMs(inputStats.dispatch)},
         {"recoveries", labRecoveries.load()}, {"fast", labFast.load()}, {"latency", labLatency.load()/1000.0},
         {"detailLevel", vsrDetail.load()}, {"vsr", vsr}, {"spatial", spatialFilterName()}, {"requested", name(flags)},
         {"pending", frame_interp && current != flags},
@@ -8303,6 +8311,9 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         // Do not warp the last pre-stall image into a new scene or replay
         // stale generated phases. Keep fg_shown alive until normal replacement.
         ++labRecoveries;
+        fg_showing_mid = false;
+        fg_pending_real_in_us = 0;
+        fg_push_unshown = 0;
         fg_mids_left = 0;
         fg_hold_until_us = fg_hold_in_us = 0;
         if (fg_has_pending_real) {
@@ -8587,7 +8598,7 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
         const int expired = next.slot_us ? 0 : lab11::skip(now_us - next.due_us, half_us, fg_mid_count);
         if (a && (next.discontinuity || expired == fg_mid_count || (next.in_us > 0 && now_us - next.in_us >= 40000))) {
             fg_drain = true;
-            labReason = 3;
+            if (!next.discontinuity) labReason = 3;
         }
         const bool drain = fg_drain && a;
         const qint64 interp_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());

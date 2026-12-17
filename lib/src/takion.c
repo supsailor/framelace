@@ -182,6 +182,7 @@ typedef struct
 	uint8_t *buf;
 	size_t buf_size;
 	ChiakiTakionAVPacket packet;
+	int64_t arrival_us;
 } TakionAVPacketEntry;
 
 typedef struct chiaki_takion_postponed_packet_t
@@ -1041,15 +1042,28 @@ static void takion_av_queue_flush_with_timeout(ChiakiTakion *takion, ChiakiReord
 			}
 		}
 
-		// Head slot is missing (packet lost or not yet arrived)
+		// Multiple holes can share a burst. Preserve the full wait budget
+		// for fresh packets, but never charge an already buffered packet
+		// a second 16 ms interval after another hole has just expired.
 		if(*head_wait_start_us == 0)
 		{
+			now = chiaki_time_now_monotonic_us();
 			*head_wait_start_us = now;
 			*head_wait_seq_num = queue->begin;
-			break;
+			for(uint64_t i = 0; i < queue->count; ++i)
+			{
+				uint64_t buffered_seq;
+				void *buffered = NULL;
+				if(!chiaki_reorder_queue_peek(queue, i, &buffered_seq, &buffered) || !buffered)
+					continue;
+				const int64_t arrived = ((TakionAVPacketEntry *)buffered)->arrival_us;
+				if(arrived > 0 && arrived < now)
+					*head_wait_start_us = arrived;
+				break;
+			}
 		}
 
-		if(now - *head_wait_start_us <= TAKION_AV_REORDER_TIMEOUT_US)
+		if(now - *head_wait_start_us < TAKION_AV_REORDER_TIMEOUT_US)
 			break;
 
 		// Timeout exceeded: skip directly to the first buffered packet so startup
@@ -1117,6 +1131,7 @@ static void *takion_thread_func(void *user)
 	chiaki_thread_set_affinity(CHIAKI_THREAD_NAME_TAKION);
 
 	takion->video_queue_initialized = false;
+	takion->lab_video_arrival_us = 0;
 	takion->video_queue_head_wait_start_us = 0;
 	takion->video_queue_head_wait_seq_num = 0;
 
@@ -1726,6 +1741,13 @@ static void takion_handle_packet_av(ChiakiTakion *takion, uint8_t base_type, uin
 		free(buf);
 		return;
 	}
+	// Timestamp video on the receive thread before any reorder hold.
+	const int64_t arrival_us = chiaki_time_now_monotonic_us();
+	if(takion->lab_video_arrival_us && arrival_us - takion->lab_video_arrival_us > 50000)
+		CHIAKI_LOGI(takion->log, "[lab132] stage=prequeue t_us=%llu gap_us=%llu frame=%u",
+			(unsigned long long)arrival_us, (unsigned long long)(arrival_us - takion->lab_video_arrival_us),
+			(unsigned)packet.frame_index);
+	takion->lab_video_arrival_us = arrival_us;
 	ChiakiReorderQueue *queue = &takion->video_queue;
 	bool *initialized = &takion->video_queue_initialized;
 	int64_t *head_wait = &takion->video_queue_head_wait_start_us;
@@ -1767,6 +1789,7 @@ static void takion_handle_packet_av(ChiakiTakion *takion, uint8_t base_type, uin
 	entry->buf = buf;
 	entry->buf_size = buf_size;
 	entry->packet = packet;
+	entry->arrival_us = arrival_us;
 
 	chiaki_reorder_queue_push(queue, packet.packet_index, entry);
 	takion_av_queue_flush_with_timeout(takion, queue, head_wait, head_wait_seq_num);

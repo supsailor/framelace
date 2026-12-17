@@ -11,7 +11,7 @@ static void reportInputTiming(ChiakiLog *logger, bool stop)
     auto &m = labinput::monitor();
     if(!m.active()) return;
     const auto stats = m.snapshot(stop);
-    QString line = QStringLiteral("[lab121] input_v=1 final_input=%1 missed=%2 pending=%3")
+    QString line = QStringLiteral("[lab132] input_v=1 final_input=%1 missed=%2 pending=%3")
         .arg(int(stop)).arg(qulonglong(stats.dropped)).arg(qulonglong(stats.pending));
     auto add = [&](QString key, const labinput::Metric &metric) {
         auto field = [&](const char *suffix, uint64_t value) {
@@ -2548,7 +2548,7 @@ void StreamSession::Event(ChiakiEvent *event)
                 chiaki_feedback_sender_set_timing(&session.stream_connection.feedback_sender,
                     [](uint64_t q, uint64_t b, uint64_t e) { labinput::monitor().sent(q,b,e); });
             }
-            CHIAKI_LOGI(GetChiakiLog(), "[lab121] initial_rtt_us=%llu", (unsigned long long)session.rtt_us);
+            CHIAKI_LOGI(GetChiakiLog(), "[lab132] initial_rtt_us=%llu", (unsigned long long)session.rtt_us);
 			connect_timer.invalidate();
 			connected = true;
 			emit ConnectedChanged();

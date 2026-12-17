@@ -281,6 +281,9 @@ Item {
                                 [lab.t("Восстановления после пауз", "Gap recoveries"), String(lab.stateData.recoveries)],
                                 [lab.t("Поток / потери", "Stream / loss"), Chiaki.session ? Chiaki.session.measuredBitrate.toFixed(1) + " Mbps / " + (100*Chiaki.session.averagePacketLoss).toFixed(2) + "%" : "—"],
                                 [lab.t("Авто · старт → следующий", "Auto · start → next"), Chiaki.session && Chiaki.session.labStartKbps ? (Chiaki.session.labStartKbps/1000).toFixed(1) + " → " + (Chiaki.session.labNextKbps/1000).toFixed(1) + " Mbps" : "—"],
+                                [lab.t("Опрос геймпада", "Controller poll"), lab.stateData.pollMs > 0 ? (1000/lab.stateData.pollMs).toFixed(0) + " Hz" : "—"],
+                                [lab.t("Очередь / отправка", "Queue / dispatch"), lab.stateData.sendQueue >= 0 ? lab.stateData.sendQueue.toFixed(2) + " / " + lab.stateData.inputDispatch.toFixed(2) + " ms" : "—"],
+                                [lab.t("Ввод → следующий кадр", "Input → next present"), lab.stateData.inputPresent >= 0 ? lab.stateData.inputPresent.toFixed(2) + " ms" : "—"],
                                 [lab.t("Планировщик p95", "Frame interval p95"), lab.stateData.p95.toFixed(2) + " ms"],
                                 [lab.t("GPU на пару кадров", "GPU per pair"), lab.stateData.gpu < 0 ? "—" : lab.stateData.gpu.toFixed(2) + " ms"],
                                 [lab.t("Спорные блоки", "Inconsistent flow"), lab.stateData.bad < 0 ? "—" : lab.stateData.bad.toFixed(1) + "%"],
@@ -297,7 +300,7 @@ Item {
                 }
                 Caption {
                     Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12
-                    text: lab.t("GPU и риск обновляются раз в 10 с. Проверяется каждая четвёртая пара. Риск — оценка по движению.", "GPU and risk refresh every 10 s. Flow is sampled every fourth pair. Risk is an estimate.")
+                    text: lab.t("GPU и риск обновляются раз в 10 с. Проверяется каждая четвёртая пара. Ввод — среднее время до ближайшего вывода кадра на ПК. Отклик игры на PS5 в него не входит.", "GPU and risk refresh every 10 s. Flow is sampled every fourth pair. Input timing is the mean to the next local present and excludes console response.")
                 }
             }
         }
